@@ -455,9 +455,15 @@ pub fn verify_lean_project(
         for thm in &lp.theorems {
             script.push_str(&format!("#print axioms {thm}\n"));
         }
+        let mut audit_args: Vec<String> = vec!["env".into(), "lean".into()];
+        audit_args.extend(crate::proof_models::lean_memory_args(
+            spec.proofs.memory_limit_mb,
+        ));
+        audit_args.push("--stdin".into());
+        let audit_arg_refs: Vec<&str> = audit_args.iter().map(String::as_str).collect();
         match run_lean_process(
             "lake",
-            &["env", "lean", "--stdin"],
+            &audit_arg_refs,
             &dir,
             Some(&script),
             spec.proofs.timeout_seconds,

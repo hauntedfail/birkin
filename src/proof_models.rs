@@ -11,6 +11,33 @@ fn default_proof_timeout() -> u64 {
     120
 }
 
+pub const DEFAULT_LEAN_MEMORY_MB: u64 = 4096;
+
+fn default_proof_memory_mb() -> u64 {
+    DEFAULT_LEAN_MEMORY_MB
+}
+
+/// Resolve the effective Lean 4 `-M` memory limit (in MiB).
+///
+/// Precedence: `BIRKIN_LEAN_MEMORY_MB` env var (if valid integer) > `configured_mb`.
+/// A resolved value of `0` disables `-M` (unlimited).
+pub fn effective_lean_memory_mb(configured_mb: u64) -> Option<u64> {
+    if let Ok(raw) = std::env::var("BIRKIN_LEAN_MEMORY_MB") {
+        if let Ok(parsed) = raw.trim().parse::<u64>() {
+            return (parsed > 0).then_some(parsed);
+        }
+    }
+    (configured_mb > 0).then_some(configured_mb)
+}
+
+/// Build Lean 4 CLI flags enforcing the memory limit (`["-M", "<MiB>"]`), or empty if unlimited.
+pub fn lean_memory_args(configured_mb: u64) -> Vec<String> {
+    match effective_lean_memory_mb(configured_mb) {
+        Some(mb) => vec!["-M".into(), mb.to_string()],
+        None => Vec::new(),
+    }
+}
+
 fn default_lean_dir() -> String {
     ".".into()
 }
@@ -93,6 +120,8 @@ pub struct ProofsSpec {
     pub emit_path: Option<String>,
     #[serde(default = "default_proof_timeout")]
     pub timeout_seconds: u64,
+    #[serde(default = "default_proof_memory_mb")]
+    pub memory_limit_mb: u64,
     #[serde(default = "default_true")]
     pub require_zero_sorry: bool,
     #[serde(default = "default_true")]
@@ -112,6 +141,7 @@ impl Default for ProofsSpec {
         Self {
             emit_path: None,
             timeout_seconds: default_proof_timeout(),
+            memory_limit_mb: default_proof_memory_mb(),
             require_zero_sorry: true,
             require_standard_axioms_only: true,
             prove_architecture: true,

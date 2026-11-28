@@ -373,3 +373,41 @@ fn prove_cli_dogfoods_birkin_repository() {
     assert_eq!(parsed["architecture_dag_proved"], true);
     assert!(parsed["theorems_proved"].as_array().unwrap().len() >= 10);
 }
+
+#[test]
+fn prove_enforces_lean_memory_limit_config_and_runtime() {
+    use birkin::proof_models::{lean_memory_args, ProofsSpec, DEFAULT_LEAN_MEMORY_MB};
+
+    // Default limit is 4096 MiB and 0 disables `-M`.
+    assert_eq!(ProofsSpec::default().memory_limit_mb, DEFAULT_LEAN_MEMORY_MB);
+    assert_eq!(DEFAULT_LEAN_MEMORY_MB, 4096);
+    if std::env::var("BIRKIN_LEAN_MEMORY_MB").is_err() {
+        assert_eq!(
+            lean_memory_args(4096),
+            vec!["-M".to_string(), "4096".to_string()]
+        );
+        assert!(lean_memory_args(0).is_empty());
+    }
+
+    // YAML parsing accepts explicit memory_limit_mb and enforces `-M` on Lean execution.
+    let tmp = init_provable_repo();
+    let cfg_path = tmp.path().join(".birkin/config.yaml");
+    let cfg = fs::read_to_string(&cfg_path).unwrap();
+    let patched = cfg.replace("timeout_seconds: 120", "timeout_seconds: 120\n  memory_limit_mb: 1");
+    fs::write(&cfg_path, patched).unwrap();
+
+    let (spec, _) = load_project_spec(tmp.path(), None).unwrap();
+    assert_eq!(spec.proofs.memory_limit_mb, 1);
+
+    let out = run_prove(tmp.path(), &spec, None, false);
+    assert_eq!(
+        out.exit_code, EXIT_STATIC,
+        "expected 1 MiB Lean memory limit to abort verification, got {:?}",
+        out.findings
+    );
+    assert!(
+        out.findings.iter().any(|f| f.rule == "PROOF_KERNEL_REJECTED"),
+        "expected PROOF_KERNEL_REJECTED under 1 MiB limit, got {:?}",
+        out.findings
+    );
+}

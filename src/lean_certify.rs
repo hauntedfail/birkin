@@ -452,7 +452,7 @@ fn run_and_audit_certificate(
         .map_err(|e| format!("Failed constructing LEAN_PATH: {e}"))?;
 
     let output = Command::new(&lean_bin)
-        .arg(&cert_path)
+        .args(crate::proof_models::lean_memory_args(crate::proof_models::DEFAULT_LEAN_MEMORY_MB)).arg(&cert_path)
         .env("LEAN_PATH", joined_path)
         .output()
         .map_err(|e| format!("Failed spawning Lean kernel {}: {e}", lean_bin.display()))?;

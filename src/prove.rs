@@ -309,9 +309,15 @@ pub fn run_prove(
                     Ok((lean_path, emitted, _tmp_guard)) => {
                         emitted_path = emitted;
                         let arg = lean_path.to_string_lossy().into_owned();
+                        let mut lean_args = crate::proof_models::lean_memory_args(
+                            spec.proofs.memory_limit_mb,
+                        );
+                        lean_args.push(arg);
+                        let lean_arg_refs: Vec<&str> =
+                            lean_args.iter().map(String::as_str).collect();
                         match run_lean_process(
                             "lean",
-                            &[&arg],
+                            &lean_arg_refs,
                             &resolved_root,
                             None,
                             spec.proofs.timeout_seconds,
