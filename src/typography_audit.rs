@@ -12,11 +12,11 @@ use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::surface_audit::walk_repo_files;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KernelTypographyRequest {
@@ -50,12 +50,14 @@ pub fn eval_typography(req: &KernelTypographyRequest) -> Result<KernelVerdict, S
 }
 
 fn load_global_policy() -> Result<Option<RuntimePolicy>, String> {
-    let policy_path = env::var("BIRKIN_POLICY_PATH")
+    if let Some(env_path) = env::var("BIRKIN_POLICY_PATH")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_hermes_home().join("birkin-policy.yaml"));
+    {
+        return load_policy(Path::new(&env_path)).map(Some);
+    }
+    let policy_path = default_hermes_home().join("birkin-policy.yaml");
     if !policy_path.is_file() {
         return Ok(None);
     }
@@ -113,47 +115,178 @@ fn is_japanese_font_dep(name: &str) -> bool {
             || low.contains("line-seed-jp"))
 }
 
-fn scan_package_json_fonts(repo_root: &Path) -> (bool, bool) {
-    let pkg_path = repo_root.join("package.json");
-    let Ok(raw) = fs::read_to_string(pkg_path) else {
-        return (false, false);
-    };
-    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-        return (false, false);
-    };
-    let mut has_latin = false;
-    let mut has_jp = false;
-    for section in ["dependencies", "devDependencies", "peerDependencies"] {
-        if let Some(map) = val.get(section).and_then(Value::as_object) {
-            for dep in map.keys() {
-                if is_latin_font_dep(dep) {
-                    has_latin = true;
+fn strip_css_comments_preserving_lines(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(inner) = chars.next() {
+                if inner == '\n' {
+                    out.push('\n');
+                } else if inner == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
                 }
-                if is_japanese_font_dep(dep) {
-                    has_jp = true;
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn selector_is_heading_only(selector: &str) -> bool {
+    let heading_re = Regex::new(r"(?i)(?:^|[\s>+~:(])(?:h[1-6]|heading|title)\b|\.[a-z0-9_-]*(?:heading|title)").unwrap();
+    let parts: Vec<&str> = selector
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    !parts.is_empty() && parts.iter().all(|part| heading_re.is_match(part))
+}
+
+fn scan_css_body_palt(raw: &str) -> Vec<usize> {
+    let clean = strip_css_comments_preserving_lines(raw);
+    let palt_re = Regex::new(r#"(?i)font-feature-settings\s*:[^;]*["']palt["']"#).unwrap();
+    let mut hits = Vec::new();
+    let mut stack: Vec<String> = Vec::new();
+    let mut buf = String::new();
+    let mut line_num = 1usize;
+    let mut stmt_line = 1usize;
+
+    for ch in clean.chars() {
+        if ch == '\n' {
+            line_num += 1;
+        }
+        match ch {
+            '{' => {
+                let header = buf.trim().to_string();
+                buf.clear();
+                stack.push(header);
+                stmt_line = line_num;
+            }
+            '}' => {
+                let decl = buf.trim();
+                if palt_re.is_match(decl) {
+                    let owner = stack.iter().rev().find(|s| !s.starts_with('@')).map(String::as_str).unwrap_or("");
+                    if !selector_is_heading_only(owner) {
+                        hits.push(stmt_line);
+                    }
+                }
+                buf.clear();
+                stack.pop();
+                stmt_line = line_num;
+            }
+            ';' => {
+                let decl = buf.trim();
+                if palt_re.is_match(decl) {
+                    let owner = stack.iter().rev().find(|s| !s.starts_with('@')).map(String::as_str).unwrap_or("");
+                    if !selector_is_heading_only(owner) {
+                        hits.push(stmt_line);
+                    }
+                }
+                buf.clear();
+                stmt_line = line_num;
+            }
+            _ => {
+                if buf.trim().is_empty() && !ch.is_whitespace() {
+                    stmt_line = line_num;
+                }
+                buf.push(ch);
+            }
+        }
+    }
+    hits
+}
+
+fn local_asset_exists(repo_root: &Path, source_file: &Path, raw_ref: &str) -> bool {
+    let trimmed = raw_ref.trim().trim_matches(&['"', '\''][..]);
+    if trimmed.is_empty() {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.starts_with("http://") || low.starts_with("https://") || low.starts_with("//") {
+        return false;
+    }
+    if low.starts_with("data:") {
+        return true;
+    }
+    let clean = trimmed
+        .split(&['?', '#'][..])
+        .next()
+        .unwrap_or(trimmed)
+        .trim();
+    if clean.is_empty() {
+        return false;
+    }
+    let mut candidates = Vec::new();
+    if let Some(stripped) = clean.strip_prefix('/') {
+        candidates.push(repo_root.join("public").join(stripped));
+        candidates.push(repo_root.join(stripped));
+    } else {
+        if let Some(parent) = source_file.parent() {
+            candidates.push(parent.join(clean));
+        }
+        candidates.push(repo_root.join(clean));
+        candidates.push(repo_root.join("public").join(clean));
+    }
+    candidates.into_iter().any(|p| p.is_file())
+}
+
+fn block_indicates_japanese(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    low.contains("-jp")
+        || low.contains("jp.")
+        || low.contains("jp\"")
+        || low.contains("jp'")
+        || low.contains("japanese")
+        || low.contains("biz")
+        || low.contains("mincho")
+        || low.contains("gothic")
+        || low.contains("shippori")
+        || low.contains("klee")
+        || low.contains("kosugi")
+        || low.contains("sawarabi")
+}
+
+fn scan_local_font_declarations(repo_root: &Path, path: &Path, rel: &str, raw: &str) -> (bool, bool) {
+    let mut found_latin = false;
+    let mut found_jp = false;
+
+    if rel.ends_with(".css") || rel.ends_with(".scss") {
+        let clean = strip_css_comments_preserving_lines(raw);
+        let face_re = Regex::new(r"(?is)@font-face\s*\{([^}]*)\}").unwrap();
+        let url_re = Regex::new(r#"(?i)url\(\s*([^)]+)\s*\)"#).unwrap();
+        for cap in face_re.captures_iter(&clean) {
+            let body = &cap[1];
+            let has_valid_asset = url_re
+                .captures_iter(body)
+                .any(|u| local_asset_exists(repo_root, path, &u[1]));
+            if has_valid_asset {
+                if block_indicates_japanese(body) {
+                    found_jp = true;
+                } else {
+                    found_latin = true;
+                }
+            }
+        }
+    } else if raw.contains("next/font/local") {
+        let font_file_re =
+            Regex::new(r#"["']([^"']+\.(?:woff2|woff|ttf|otf))(?:\?[^"']*)?["']"#).unwrap();
+        for cap in font_file_re.captures_iter(raw) {
+            let asset = &cap[1];
+            if local_asset_exists(repo_root, path, asset) {
+                if block_indicates_japanese(asset) {
+                    found_jp = true;
+                } else {
+                    found_latin = true;
                 }
             }
         }
     }
-    (has_latin, has_jp)
-}
 
-fn scan_css_body_palt(raw: &str) -> Vec<usize> {
-    let palt_re = Regex::new(r#"(?i)font-feature-settings\s*:[^;]*["']palt["']"#).unwrap();
-    let heading_re = Regex::new(r"(?i)\b(?:h[1-6]|heading|title)\b").unwrap();
-    let mut hits = Vec::new();
-    let lines: Vec<&str> = raw.lines().collect();
-    for (idx, line) in lines.iter().enumerate() {
-        if !palt_re.is_match(line) {
-            continue;
-        }
-        let start = idx.saturating_sub(8);
-        let ctx = lines[start..=idx].join(" ");
-        if !heading_re.is_match(&ctx) {
-            hits.push(idx + 1);
-        }
-    }
-    hits
+    (found_latin, found_jp)
 }
 
 /// Extract concrete typography facts and evaluate them through the Lean 4 decision kernel.
@@ -163,8 +296,8 @@ pub fn audit_web_ui_typography(
     require_self_hosted: bool,
     required_scripts: &[String],
 ) -> Vec<ProjectFinding> {
-    let (mut has_latin, mut has_jp) = scan_package_json_fonts(repo_root);
-    let mut has_font_import = false;
+    let mut imported_latin = false;
+    let mut imported_jp = false;
     let mut cdn_hits: Vec<(String, usize, String)> = Vec::new();
     let mut palt_hits: Vec<(String, usize)> = Vec::new();
 
@@ -174,8 +307,6 @@ pub fn audit_web_ui_typography(
     .unwrap();
     let fontsource_import_re =
         Regex::new(r#"@fontsource(?:-variable)?/([a-z0-9-]+)"#).unwrap();
-    let local_font_face_re =
-        Regex::new(r"(?i)@font-face\b|next/font/local").unwrap();
 
     for (path, rel) in walk_repo_files(repo_root, &spec.project.exclude_globs) {
         if !is_source_or_style_file(&rel) {
@@ -189,29 +320,19 @@ pub fn audit_web_ui_typography(
                 cdn_hits.push((rel.clone(), idx + 1, m.as_str().to_string()));
             }
             for cap in fontsource_import_re.captures_iter(line) {
-                has_font_import = true;
                 let pkg = format!("@fontsource/{}", &cap[1]);
                 if is_latin_font_dep(&pkg) {
-                    has_latin = true;
+                    imported_latin = true;
                 }
                 if is_japanese_font_dep(&pkg) {
-                    has_jp = true;
+                    imported_jp = true;
                 }
             }
         }
-        if local_font_face_re.is_match(&raw) {
-            has_font_import = true;
-            has_latin = true;
-            let low = raw.to_ascii_lowercase();
-            if low.contains("jp")
-                || low.contains("japanese")
-                || low.contains("biz")
-                || low.contains("mincho")
-                || low.contains("gothic")
-            {
-                has_jp = true;
-            }
-        }
+        let (local_latin, local_jp) = scan_local_font_declarations(repo_root, &path, &rel, &raw);
+        imported_latin |= local_latin;
+        imported_jp |= local_jp;
+
         if rel.ends_with(".css") || rel.ends_with(".scss") {
             for line_num in scan_css_body_palt(&raw) {
                 palt_hits.push((rel.clone(), line_num));
@@ -226,13 +347,14 @@ pub fn audit_web_ui_typography(
         .iter()
         .any(|s| matches!(s.to_ascii_lowercase().as_str(), "japanese" | "ja" | "jp"));
 
+    let has_font_import = imported_latin || imported_jp;
     let kreq = KernelTypographyRequest {
         is_web_ui_repo: true,
         require_self_hosted,
         require_latin_font: req_latin,
         require_japanese_font: req_jp,
-        has_self_hosted_latin: has_latin,
-        has_self_hosted_japanese: has_jp,
+        has_self_hosted_latin: imported_latin,
+        has_self_hosted_japanese: imported_jp,
         has_font_import_in_entry: has_font_import,
         external_font_cdn_count: cdn_hits.len(),
         body_palt_count: palt_hits.len(),

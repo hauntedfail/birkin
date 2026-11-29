@@ -420,9 +420,23 @@ pub fn check_runtime_guards(
             .as_deref()
             .map(|dir| {
                 let p = Path::new(dir).join("pre-push");
-                fs::read_to_string(p)
-                    .map(|txt| txt.contains("# birkin-managed-pre-push") || txt.contains("birkin hook pre-push"))
-                    .unwrap_or(false)
+                let is_exec = {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        fs::metadata(&p)
+                            .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+                            .unwrap_or(false)
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        p.is_file()
+                    }
+                };
+                is_exec
+                    && fs::read_to_string(&p)
+                        .map(|txt| txt.contains("hook pre-push") && txt.contains("birkin"))
+                        .unwrap_or(false)
             })
             .unwrap_or(false);
         if !wired {

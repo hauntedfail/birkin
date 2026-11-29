@@ -424,3 +424,69 @@ pub fn verify_receipts_for_current_state(
         "missing": missing,
     })
 }
+
+/// Verify passing clean-tree receipts bound to a specific Git commit SHA.
+pub fn verify_receipts_for_commit_sha(
+    repo_root: &Path,
+    spec: &ProjectSpec,
+    required_commands: &[String],
+    commit_sha: &str,
+) -> Value {
+    let ledger_path = resolve_ledger_path(repo_root, spec);
+    let entries = read_receipts(&ledger_path);
+    let (chain_ok, chain_errors) = verify_chain(&entries);
+    let spec_sha = canonical_spec_sha256(spec);
+    let mut matched = Map::new();
+    let mut missing = Vec::new();
+
+    for req in required_commands {
+        let mut found: Option<Value> = None;
+        for entry in entries.iter().rev() {
+            if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false) {
+                continue;
+            }
+            if entry.get("command").and_then(Value::as_str) != Some(req.as_str()) {
+                continue;
+            }
+            if entry.get("exit_code").and_then(Value::as_i64) != Some(0)
+                || entry.get("outcome").and_then(Value::as_str) != Some("PASS")
+            {
+                continue;
+            }
+            if entry.get("spec_sha256").and_then(Value::as_str) != Some(spec_sha.as_str()) {
+                continue;
+            }
+            if entry.get("git_dirty").and_then(Value::as_bool) != Some(false) {
+                continue;
+            }
+            if entry.get("git_head").and_then(Value::as_str) != Some(commit_sha) {
+                continue;
+            }
+            found = Some(json!({
+                "recorded_at": entry.get("recorded_at"),
+                "surface": entry.get("surface"),
+                "receipt_sha256": entry.get("receipt_sha256"),
+                "duration_ms": entry.get("duration_ms"),
+            }));
+            break;
+        }
+        match found {
+            Some(v) => {
+                matched.insert(req.clone(), v);
+            }
+            None => missing.push(req.clone()),
+        }
+    }
+
+    let ok = chain_ok && missing.is_empty() && !required_commands.is_empty();
+    json!({
+        "status": if ok { "PASS" } else { "FAIL" },
+        "chain_ok": chain_ok,
+        "chain_errors": chain_errors,
+        "ledger_path": ledger_path.to_string_lossy(),
+        "git_head": commit_sha,
+        "spec_sha256": spec_sha,
+        "matched": matched,
+        "missing": missing,
+    })
+}
