@@ -54,6 +54,7 @@ architecture:
         - "src/lean_kernel.rs"
         - "src/ledger.rs"
         - "src/rust_ast_imports.rs"
+        - "src/surface_audit.rs"
       allowed_dependencies:
         - core
         - models
@@ -124,6 +125,7 @@ architecture:
         - "src/review_closure.rs"
         - "src/constants.rs"
         - "src/gate_audit.rs"
+        - "src/surface_audit.rs"
         - "src/glob.rs"
         - "src/models.rs"
         - "src/project_models.rs"
@@ -202,6 +204,7 @@ invariants:
         - "src/review_closure.rs"
         - "src/sensors.rs"
         - "src/gate_audit.rs"
+        - "src/surface_audit.rs"
         - "src/guides.rs"
         - "src/pre_tool_guard.rs"
         - "src/prove.rs"

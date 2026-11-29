@@ -1,14 +1,14 @@
-//! Gate-integrity sensors preventing empty verification gates and disabled CI parity.
-//!
-//! Enforces two fail-closed invariants:
-//! 1. `ADMISSION_CI_PARITY_DISABLED`: forbids `verify.check_ci_parity: false` when the
-//!    repository defines non-release CI verification commands under `.github/workflows/`.
-//! 2. `UI_EMPTY_DESIGN_GATE`: forbids Web/UI repositories with a Birkin spec from passing
-//!    with zero design-system docs, zero UI/design verify commands, and zero UI regex rules.
+//! Gate-integrity sensors preventing empty verification gates, disabled CI parity,
+//! forbidden native browser dialogs in Web/UI/Tauri/Electron sources, and internal
+//! host/token exposure on public surfaces.
 
 use crate::glob::{fnmatch_ci, matches_any};
 use crate::models::{Finding, RuntimeGuardsPolicy};
 use crate::project_models::{find_spec_file, ProjectFinding, ProjectSpec};
+pub use crate::surface_audit::{
+    audit_global_public_surface_policy, audit_public_surface_tokens, audit_ui_native_dialogs,
+    is_public_surface_path,
+};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,18 +16,9 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 const UI_FRAMEWORK_DEPS: &[&str] = &[
-    "next",
-    "react",
-    "react-dom",
-    "vue",
-    "nuxt",
-    "svelte",
-    "@sveltejs/kit",
-    "solid-js",
-    "astro",
-    "tailwindcss",
-    "@radix-ui/react-dialog",
-    "@vitejs/plugin-react",
+    "next", "react", "react-dom", "vue", "nuxt", "svelte", "@sveltejs/kit",
+    "solid-js", "astro", "tailwindcss", "@radix-ui/react-dialog", "@vitejs/plugin-react",
+    "@tauri-apps/api", "@tauri-apps/cli", "electron", "electron-builder",
 ];
 
 const UI_FILE_EXTENSIONS: &[&str] = &[".tsx", ".jsx", ".vue", ".svelte"];
@@ -53,8 +44,13 @@ pub fn is_birkin_spec_path(path: &Path) -> bool {
         || normalized == "birkin.yaml"
 }
 
-/// Detects whether a repository is a Web/UI project from `package.json` or UI component files.
+/// Detects whether a repository is a Web/UI/Tauri/Electron project.
 pub fn detect_web_ui_project(repo_root: &Path, spec: &ProjectSpec) -> Option<String> {
+    for rel in ["src-tauri/tauri.conf.json", "tauri.conf.json"] {
+        if repo_root.join(rel).is_file() {
+            return Some(format!("Tauri manifest '{rel}'"));
+        }
+    }
     let pkg_path = repo_root.join("package.json");
     if pkg_path.is_file() {
         if let Ok(raw) = fs::read_to_string(&pkg_path) {
@@ -273,7 +269,7 @@ pub fn extract_verify_like_ci_commands(repo_root: &Path) -> Vec<(String, String)
         .collect()
 }
 
-/// Audits fail-closed gate integrity: forbids disabled CI parity and empty Web/UI gates.
+/// Audits fail-closed gate integrity, Web/UI native browser dialogs, and global public-surface tokens.
 pub fn audit_gate_integrity(
     repo_root: &Path,
     spec: &ProjectSpec,
@@ -301,30 +297,31 @@ pub fn audit_gate_integrity(
         });
     }
 
-    if find_spec_file(repo_root).is_some() {
-        if let Some(ui_evidence) = detect_web_ui_project(repo_root, spec) {
-            let has_doc = has_design_system_doc(repo_root, spec);
-            let has_verify = has_ui_verify_command(spec);
-            let has_regex = has_ui_regex_rule(spec);
-            if !has_doc && !has_verify && !has_regex {
-                let mut details = BTreeMap::new();
-                details.insert("detected_via".into(), json!(ui_evidence));
-                findings.push(ProjectFinding {
-                    rule: "UI_EMPTY_DESIGN_GATE".into(),
-                    category: "admission".into(),
-                    severity: "error".into(),
-                    file: Some(".birkin/config.yaml".into()),
-                    line: None,
-                    message: format!(
-                        "Web/UI repository ({ui_evidence}) has no design-system spec doc, no UI/design verify command, and no UI-scoped custom_regex_rules; empty UI gates cannot pass."
-                    ),
-                    remediation: "Add docs/DESIGN_SYSTEM.md (in orientation.required_docs), a design/UI verification command (e.g. verify:design or smoke/Playwright), and UI token/component custom_regex_rules in .birkin/config.yaml.".into(),
-                    details,
-                });
-            }
+    if let Some(ui_evidence) = detect_web_ui_project(repo_root, spec) {
+        if find_spec_file(repo_root).is_some()
+            && !has_design_system_doc(repo_root, spec)
+            && !has_ui_verify_command(spec)
+            && !has_ui_regex_rule(spec)
+        {
+            let mut details = BTreeMap::new();
+            details.insert("detected_via".into(), json!(ui_evidence));
+            findings.push(ProjectFinding {
+                rule: "UI_EMPTY_DESIGN_GATE".into(),
+                category: "admission".into(),
+                severity: "error".into(),
+                file: Some(".birkin/config.yaml".into()),
+                line: None,
+                message: format!(
+                    "Web/UI repository ({ui_evidence}) has no design-system spec doc, no UI/design verify command, and no UI-scoped custom_regex_rules; empty UI gates cannot pass."
+                ),
+                remediation: "Add docs/DESIGN_SYSTEM.md (in orientation.required_docs), a design/UI verification command (e.g. verify:design or smoke/Playwright), and UI token/component custom_regex_rules in .birkin/config.yaml.".into(),
+                details,
+            });
         }
+        findings.extend(audit_ui_native_dialogs(repo_root, spec, &ui_evidence));
     }
 
+    findings.extend(audit_global_public_surface_policy(repo_root, spec));
     findings
 }
 

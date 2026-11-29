@@ -48,6 +48,7 @@ pub mod sensors;
 pub mod stage_contract;
 pub mod static_check;
 pub mod steer;
+pub mod surface_audit;
 pub mod verify;
 pub mod workflow_cli;
 pub mod workflow_models;

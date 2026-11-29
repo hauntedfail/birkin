@@ -248,7 +248,7 @@ fn pre_tool_cli_blocks_auth_storms_deploy_overlays_gate_weakening_and_public_hos
         &policy_path,
     );
     assert_eq!(c5, EXIT_STATIC);
-    assert!(o5.contains("PRETOOL_DEPLOY_GIT_DIRTY_OVERLAY"), "got {o5}");
+    assert!(o5.contains("PRETOOL_UNSAFE_DEPLOY_TAR_OVERLAY"), "got {o5}");
 
     let (c6, o6) = run_pre_tool(
         bin,
@@ -259,7 +259,7 @@ fn pre_tool_cli_blocks_auth_storms_deploy_overlays_gate_weakening_and_public_hos
         &policy_path,
     );
     assert_eq!(c6, EXIT_STATIC);
-    assert!(o6.contains("PRETOOL_DEPLOY_APPLEDOUBLE_RISK"), "got {o6}");
+    assert!(o6.contains("PRETOOL_UNSAFE_DEPLOY_TAR_OVERLAY"), "got {o6}");
 
     let (c7, _) = run_pre_tool(
         bin,
@@ -344,5 +344,9 @@ proofs:
     assert!(
         stderr.contains("prove"),
         "expected auto-proofs to require prove receipt, got: {stderr}"
+    );
+    assert!(
+        stderr.contains("self-contained"),
+        "expected F10 self-contained handoff contract in pre-complete bounce, got: {stderr}"
     );
 }

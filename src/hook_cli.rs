@@ -63,7 +63,92 @@ pub enum HookAction {
         auto_proofs: bool,
         #[arg(long)]
         require_clean: bool,
+        #[arg(long)]
+        response: Option<String>,
+        #[arg(long = "response-stdin")]
+        response_stdin: bool,
+        #[arg(long, default_value_t = 0)]
+        attempt: u32,
+        #[arg(long = "response-only")]
+        response_only: bool,
     },
+}
+
+/// Mandatory F10 self-contained handoff contract appended to every pre-complete / pre-verify bounce.
+pub const SELF_CONTAINED_HANDOFF_CONTRACT: &str = "[birkin self-contained handoff contract] The user NEVER saw your pre-bounce draft. Rewrite your final reply from scratch so it is completely self-contained (root cause/objective, changed files/commits, verification commands with observed results, and next steps); never send a continuation fragment such as 'standalone verification also passed'.";
+
+/// Mechanically detects fragment-only completion replies on turns with file changes.
+pub fn detect_fragment_only_handoff(response: &str, attempt: u32) -> Option<String> {
+    let trimmed = response.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    let continuation_markers = [
+        "also passed",
+        "passed as well",
+        "standalone verification also",
+        "re-verification passed",
+        "re-verification also",
+        "as mentioned above",
+        "see above",
+        "same as above",
+        "per above",
+        "checks pass now",
+        "all good now",
+        "verified now",
+        "単独検証も",
+        "再検証も",
+        "も通過",
+        "も通りました",
+        "上記の通り",
+        "前述の通り",
+        "先ほどの",
+        "さきほどの",
+    ];
+    let has_continuation_marker = continuation_markers
+        .iter()
+        .any(|m| low.contains(m) || trimmed.contains(m));
+
+    let file_or_commit_markers = [
+        ".rs", ".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".lean", ".md", ".yaml", ".yml",
+        ".json", ".toml", ".sh", ".css", ".html", ".vue", ".svelte", "src/", "tests/", "commit",
+        "changed files", "modified", "変更ファイル", "コミット",
+    ];
+    let has_file_or_commit = file_or_commit_markers
+        .iter()
+        .any(|m| low.contains(m) || trimmed.contains(m));
+
+    let verify_markers = [
+        "exit", "pass", "cargo", "npm", "pnpm", "pytest", "lake", "birkin", "test", "clippy",
+        "検証", "終了コード",
+    ];
+    let has_verify_evidence = verify_markers
+        .iter()
+        .any(|m| low.contains(m) || trimmed.contains(m));
+
+    let char_len = trimmed.chars().count();
+    let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
+
+    if has_continuation_marker && (char_len < 360 || non_empty_lines < 3 || !has_file_or_commit) {
+        return Some(
+            "PRE_COMPLETE_FRAGMENT_HANDOFF: draft reply looks like a continuation fragment referencing an unseen pre-bounce draft."
+                .into(),
+        );
+    }
+    if char_len < 60 && !has_file_or_commit {
+        return Some(
+            "PRE_COMPLETE_FRAGMENT_HANDOFF: draft reply on a code-editing turn is too terse and omits changed files/verification details."
+                .into(),
+        );
+    }
+    if attempt >= 1 && char_len < 140 && (!has_file_or_commit || !has_verify_evidence) {
+        return Some(
+            "PRE_COMPLETE_FRAGMENT_HANDOFF: post-bounce reply is incomplete and must restate changed files, verification results, and status from scratch."
+                .into(),
+        );
+    }
+    None
 }
 
 fn load_or_detect_spec(path: &Path) -> Result<(PathBuf, ProjectSpec), String> {
@@ -215,36 +300,64 @@ pub fn handle_hook_pre_commit(path: &Path) -> i32 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn handle_hook_pre_complete(
     path: &Path,
     require: &str,
     auto_proofs: bool,
     require_clean: bool,
+    response: Option<&str>,
+    response_stdin: bool,
+    attempt: u32,
+    response_only: bool,
 ) -> i32 {
-    let (repo_root, spec) = match load_or_detect_spec(path) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("ERROR: {e}");
+    let draft_response = if let Some(inline) = response {
+        Some(inline.to_string())
+    } else if response_stdin {
+        let mut buf = String::new();
+        if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
+            eprintln!("ERROR: failed reading pre-complete response stdin: {e}");
             return EXIT_TOOL_ERROR;
         }
+        Some(buf)
+    } else {
+        None
     };
-    let mut reqs: Vec<String> = require
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if auto_proofs && spec_has_declared_proofs(&spec) && !reqs.iter().any(|r| r == "prove") {
-        reqs.push("prove".to_string());
+
+    if !response_only {
+        let (repo_root, spec) = match load_or_detect_spec(path) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("ERROR: {e}");
+                return EXIT_TOOL_ERROR;
+            }
+        };
+        let mut reqs: Vec<String> = require
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if auto_proofs && spec_has_declared_proofs(&spec) && !reqs.iter().any(|r| r == "prove") {
+            reqs.push("prove".to_string());
+        }
+        let res = verify_receipts_for_current_state(&repo_root, &spec, &reqs, require_clean);
+        if res["status"] != "PASS" {
+            eprintln!(
+                "[birkin] Missing passing receipts for exact current revision: missing={}\n{}",
+                res["missing"], SELF_CONTAINED_HANDOFF_CONTRACT
+            );
+            return EXIT_STATIC;
+        }
     }
-    let res = verify_receipts_for_current_state(&repo_root, &spec, &reqs, require_clean);
-    if res["status"] == "PASS" {
-        return EXIT_PASS;
+
+    if let Some(ref draft) = draft_response {
+        if let Some(reason) = detect_fragment_only_handoff(draft, attempt) {
+            eprintln!("[birkin] {reason}\n{SELF_CONTAINED_HANDOFF_CONTRACT}");
+            return EXIT_STATIC;
+        }
     }
-    eprintln!(
-        "[birkin] Missing passing receipts for exact current revision: missing={}",
-        res["missing"]
-    );
-    EXIT_STATIC
+
+    EXIT_PASS
 }
 
 pub fn dispatch_hook(action: HookAction) -> i32 {
@@ -285,6 +398,19 @@ pub fn dispatch_hook(action: HookAction) -> i32 {
             require,
             auto_proofs,
             require_clean,
-        } => handle_hook_pre_complete(&path, &require, auto_proofs, require_clean),
+            response,
+            response_stdin,
+            attempt,
+            response_only,
+        } => handle_hook_pre_complete(
+            &path,
+            &require,
+            auto_proofs,
+            require_clean,
+            response.as_deref(),
+            response_stdin,
+            attempt,
+            response_only,
+        ),
     }
 }

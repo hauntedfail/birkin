@@ -499,13 +499,14 @@ def transform_tool_result(tool_name: str = "", args: Any = None, **kwargs: Any) 
     return None
 
 
-def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, **kwargs: Any) -> dict[str, str] | None:
-    """Require passing revision-pinned Birkin receipts before finishing code edits."""
+def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, final_response: str | None = None, **kwargs: Any) -> dict[str, str] | None:
+    """Require passing revision-pinned Birkin receipts and self-contained handoffs after edits."""
     if not changed_paths or attempt >= 2:
         return None
     birkin_bin = _resolve_bin()
     if not birkin_bin:
         return None
+    draft = final_response if isinstance(final_response, str) else str(kwargs.get("final_response") or "")
     roots: list[Path] = []
     seen: set[str] = set()
     for raw in changed_paths:
@@ -518,20 +519,37 @@ def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, **kw
     failures: list[str] = []
     for root in roots:
         try:
-            proc = subprocess.run(
-                [birkin_bin, "hook", "pre-complete", str(root), "--require", "check,verify", "--auto-proofs"],
-                capture_output=True, text=True, timeout=10, check=False,
-            )
+            cmd = [birkin_bin, "hook", "pre-complete", str(root), "--require", "check,verify", "--auto-proofs", "--attempt", str(attempt)]
+            if draft.strip():
+                cmd.append("--response-stdin")
+            proc = subprocess.run(cmd, input=draft if draft.strip() else None, capture_output=True, text=True, timeout=10, check=False)
             if proc.returncode != 0:
                 msg = (proc.stderr or proc.stdout or "Missing Birkin verification receipts.").strip()
                 failures.append(f"{{root.name}}: {{msg}}")
         except Exception:
             continue
+    if not roots and draft.strip():
+        try:
+            proc = subprocess.run(
+                [birkin_bin, "hook", "pre-complete", "--response-only", "--attempt", str(attempt), "--response-stdin"],
+                input=draft, capture_output=True, text=True, timeout=10, check=False,
+            )
+            if proc.returncode != 0:
+                failures.append((proc.stderr or proc.stdout or "Incomplete fragment-only handoff.").strip())
+        except Exception:
+            pass
     if failures:
         joined = "\n".join(f"- {{line}}" for line in failures)
         return {{
             "action": "continue",
-            "message": "[birkin pre-verify] Complete verification before reporting done:\n" + joined + "\nRun `birkin check --run-verify`, `birkin prove` (if proofs declared), and `birkin receipt verify`.",
+            "message": (
+                "[birkin pre-verify] Complete verification before reporting done:\n" + joined
+                + "\nRun `birkin check --run-verify`, `birkin prove` (if proofs declared), and `birkin receipt verify`."
+                + "\nMANDATORY SELF-CONTAINED HANDOFF (F10): The user NEVER saw your pre-bounce draft. "
+                + "Rewrite your final reply from scratch so it is completely self-contained (root cause/objective, "
+                + "changed files/commits, verification commands with observed results, and next steps); "
+                + "never send a continuation fragment such as 'standalone verification also passed'."
+            ),
         }}
     return None
 

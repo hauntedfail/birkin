@@ -9,7 +9,9 @@
 //! 3. Weakening `.birkin/config.yaml` (`check_ci_parity: false` when CI workflows exist).
 //! 4. Exposing configured internal host aliases in user-facing UI/public files.
 
-use crate::gate_audit::{extract_verify_like_ci_commands, is_birkin_spec_path};
+use crate::gate_audit::{
+    extract_verify_like_ci_commands, is_birkin_spec_path, is_public_surface_path,
+};
 use crate::project_models::find_repo_root;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -82,10 +84,54 @@ fn record_session_count(state_path: &Path, key: &str) -> u64 {
     prev
 }
 
+fn segment_is_tar_create(segment: &str) -> bool {
+    let tokens: Vec<&str> = segment.split_whitespace().collect();
+    let Some(tar_idx) = tokens
+        .iter()
+        .position(|tok| *tok == "tar" || tok.ends_with("/tar"))
+    else {
+        return false;
+    };
+    for (offset, tok) in tokens[tar_idx + 1..].iter().enumerate() {
+        if *tok == "--" {
+            break;
+        }
+        if *tok == "--create" {
+            return true;
+        }
+        if tok.starts_with('-') && !tok.starts_with("--") {
+            if tok[1..].contains('c') {
+                return true;
+            }
+            continue;
+        }
+        if offset == 0
+            && tok.starts_with('c')
+            && tok.contains('f')
+            && tok.chars().all(|c| c.is_ascii_lowercase())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_tar_create_command(cmd: &str) -> bool {
+    for line in cmd.lines() {
+        for piece in line.split(&[';', '|', '&'][..]) {
+            if segment_is_tar_create(piece) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn check_terminal_command(
     cmd: &str,
     session_id: Option<&str>,
     state_dir: Option<&Path>,
+    is_macos: bool,
 ) -> PreToolDecision {
     let low = cmd.to_ascii_lowercase();
 
@@ -146,56 +192,31 @@ fn check_terminal_command(
         }
     }
 
-    // 2. Remote deploy hygiene: macOS AppleDouble `._*` leakage & git working-tree overlay
-    let is_git_archive_tar_overlay = Regex::new(r"\bgit\b[^\n]*\barchive\b[^\n]*\|[^\n]*\bssh\b[^\n]*\btar\b[^\n]*-[a-z]*x")
-        .unwrap()
-        .is_match(&low);
+    // 2. Remote deploy hygiene: git archive tar overlay & macOS tar -c without COPYFILE_DISABLE=1
+    let is_git_archive_tar_overlay = Regex::new(
+        r"\bgit\b[^\n]*\barchive\b[^\n]*\|[^\n]*\bssh\b[^\n]*\btar\b[^\n]*(?:-[a-z]*x|\bx[a-z]*f)",
+    )
+    .unwrap()
+    .is_match(&low);
     if is_git_archive_tar_overlay {
         return PreToolDecision::block(
-            "PRETOOL_DEPLOY_GIT_DIRTY_OVERLAY",
+            "PRETOOL_UNSAFE_DEPLOY_TAR_OVERLAY",
             "[birkin pre-tool] Blocked `git archive | ssh ... tar -xf` overlay deploy. Overlaying tarballs leaves remote `.git` HEAD stale and tracked files dirty. Push signed commits and deploy via git (`git fetch origin && git pull --ff-only origin main`), then verify `git rev-parse HEAD`, clean `git status --porcelain`, and zero `._*` files.",
         );
     }
 
-    let is_tar_create_over_ssh =
-        Regex::new(r"\btar\b[^\n]*(?:\s-[a-z]*c|\sc[a-z]*f)[^\n]*\|[^\n]*\bssh\b")
-            .unwrap()
-            .is_match(&low);
-    if is_tar_create_over_ssh && !cmd.contains("COPYFILE_DISABLE=1") {
+    let is_tar_create = is_tar_create_command(cmd);
+    let is_piped_to_ssh = Regex::new(r"\btar\b[^\n]*\|[^\n]*\bssh\b")
+        .unwrap()
+        .is_match(&low);
+    if is_tar_create && (is_macos || is_piped_to_ssh) && !cmd.contains("COPYFILE_DISABLE=1") {
         return PreToolDecision::block(
-            "PRETOOL_DEPLOY_APPLEDOUBLE_RISK",
-            "[birkin pre-tool] Blocked macOS `tar` archive piped to `ssh` without `COPYFILE_DISABLE=1` (causes AppleDouble `._*` pollution on Linux hosts). Prefix with `COPYFILE_DISABLE=1` (and prefer git-based deploy for git repositories).",
+            "PRETOOL_UNSAFE_DEPLOY_TAR_OVERLAY",
+            "[birkin pre-tool] Blocked `tar -c` archive creation without `COPYFILE_DISABLE=1` (causes macOS AppleDouble `._*` metadata pollution). Prefix with `COPYFILE_DISABLE=1` (and use fast-forward git pull instead of tarball overlays for git repositories).",
         );
     }
 
     PreToolDecision::allow()
-}
-
-fn is_public_surface_file(norm_path: &str) -> bool {
-    let low = norm_path.to_ascii_lowercase();
-    if low.contains("/.hermes/skills/")
-        || low.contains("/.hermes/memories/")
-        || low.contains("/.birkin/")
-        || low.ends_with("/birkin.yaml")
-        || low.contains("/tests/")
-        || low.contains("/__tests__/")
-    {
-        return false;
-    }
-    let is_web_dir = low.contains("/app/")
-        || low.contains("/components/")
-        || low.contains("/public/")
-        || low.starts_with("app/")
-        || low.starts_with("components/")
-        || low.starts_with("public/");
-    let is_public_ext = low.ends_with(".tsx")
-        || low.ends_with(".jsx")
-        || low.ends_with(".html")
-        || low.ends_with("/readme.md")
-        || low == "readme.md"
-        || low.ends_with("/package.json")
-        || low == "package.json";
-    is_web_dir || is_public_ext
 }
 
 fn spec_repo_root(path: &Path) -> PathBuf {
@@ -246,7 +267,7 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
 
     // 4. Prevent exposing configured internal host aliases on user-facing/public surfaces
     let norm = raw_path.replace('\\', "/");
-    if is_public_surface_file(&norm) && !forbid_public_tokens.is_empty() {
+    if is_public_surface_path(&norm) && !forbid_public_tokens.is_empty() {
         let content_low = content.to_ascii_lowercase();
         for token in forbid_public_tokens {
             let trimmed = token.trim();
@@ -265,18 +286,19 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
     PreToolDecision::allow()
 }
 
-/// Evaluate a pre-tool-call event deterministically before execution.
-pub fn evaluate_pre_tool_call(
+/// Evaluate a pre-tool-call event deterministically before execution (with explicit OS flag).
+pub fn evaluate_pre_tool_call_with_os(
     tool_name: &str,
     args: &Value,
     session_id: Option<&str>,
     state_dir: Option<&Path>,
     forbid_public_tokens: &[String],
+    is_macos: bool,
 ) -> PreToolDecision {
     match tool_name.trim() {
         "terminal" | "bash" | "run_command" => {
             if let Some(cmd) = extract_str(args, &["command", "cmd", "CommandLine"]) {
-                check_terminal_command(cmd, session_id, state_dir)
+                check_terminal_command(cmd, session_id, state_dir, is_macos)
             } else {
                 PreToolDecision::allow()
             }
@@ -286,4 +308,22 @@ pub fn evaluate_pre_tool_call(
         }
         _ => PreToolDecision::allow(),
     }
+}
+
+/// Evaluate a pre-tool-call event deterministically before execution.
+pub fn evaluate_pre_tool_call(
+    tool_name: &str,
+    args: &Value,
+    session_id: Option<&str>,
+    state_dir: Option<&Path>,
+    forbid_public_tokens: &[String],
+) -> PreToolDecision {
+    evaluate_pre_tool_call_with_os(
+        tool_name,
+        args,
+        session_id,
+        state_dir,
+        forbid_public_tokens,
+        cfg!(target_os = "macos"),
+    )
 }
