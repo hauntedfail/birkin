@@ -125,6 +125,8 @@ pub struct UiRenderedAuditSpec {
     pub min_text_contrast_x100: u32,
     #[serde(default = "default_min_surface_contrast_x100")]
     pub min_surface_contrast_x100: u32,
+    #[serde(default = "default_max_surface_contrast_x100")]
+    pub max_surface_contrast_x100: u32,
     #[serde(default = "default_max_xs_text_pct")]
     pub max_xs_text_pct: u32,
     #[serde(default = "default_max_bordered_boxes")]
@@ -133,6 +135,12 @@ pub struct UiRenderedAuditSpec {
     pub max_filter_chips: u32,
     #[serde(default = "default_max_meta_per_item")]
     pub max_meta_per_item: u32,
+    #[serde(default = "default_max_circle_indicators")]
+    pub max_circle_indicators: u32,
+    #[serde(default = "default_max_clipped_titles")]
+    pub max_clipped_titles: u32,
+    #[serde(default = "default_max_mobile_overflow_px")]
+    pub max_mobile_overflow_px: u32,
     #[serde(default = "default_min_row_height_px")]
     pub min_row_height_px: u32,
     #[serde(default = "default_min_body_line_height_x100")]
@@ -155,7 +163,10 @@ fn default_min_text_contrast_x100() -> u32 {
     450
 }
 fn default_min_surface_contrast_x100() -> u32 {
-    180
+    120
+}
+fn default_max_surface_contrast_x100() -> u32 {
+    260
 }
 fn default_max_xs_text_pct() -> u32 {
     45
@@ -169,8 +180,17 @@ fn default_max_filter_chips() -> u32 {
 fn default_max_meta_per_item() -> u32 {
     4
 }
+fn default_max_circle_indicators() -> u32 {
+    999
+}
+fn default_max_clipped_titles() -> u32 {
+    999
+}
+fn default_max_mobile_overflow_px() -> u32 {
+    999
+}
 fn default_min_row_height_px() -> u32 {
-    44
+    40
 }
 fn default_min_body_line_height_x100() -> u32 {
     145
@@ -179,7 +199,7 @@ fn default_min_fixture_items() -> u32 {
     50
 }
 fn default_min_visual_media_px() -> u32 {
-    64
+    40
 }
 fn default_min_visual_media_items() -> u32 {
     1

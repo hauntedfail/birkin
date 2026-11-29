@@ -252,11 +252,15 @@ fn ui_rendered_audit_proves_positive_and_falsifies_stale_slop_and_dimming() {
       required_routes:
         - /providers
       min_text_contrast_x100: 450
-      min_surface_contrast_x100: 180
+      min_surface_contrast_x100: 120
+      max_surface_contrast_x100: 220
       max_xs_text_pct: 45
       max_bordered_boxes: 28
       max_filter_chips: 10
       max_meta_per_item: 4
+      max_circle_indicators: 0
+      max_clipped_titles: 0
+      max_mobile_overflow_px: 0
       min_row_height_px: 44
       min_body_line_height_x100: 145
       min_fixture_items: 50"#,
@@ -281,11 +285,15 @@ fn ui_rendered_audit_proves_positive_and_falsifies_stale_slop_and_dimming() {
             "route": "/providers",
             "min_text_contrast_x100": 680,
             "low_contrast_nodes": 0,
-            "min_surface_contrast_x100": 210,
+            "min_surface_contrast_x100": 135,
+            "max_surface_contrast_x100": 185,
             "xs_text_pct": 22,
             "bordered_boxes": 8,
             "visible_filter_chips": 3,
             "max_meta_per_item": 3,
+            "circle_indicator_count": 0,
+            "clipped_titles_count": 0,
+            "mobile_overflow_px": 0,
             "min_row_height_px": 48,
             "min_body_line_height_x100": 150
         }]
@@ -330,11 +338,15 @@ export function ProvidersClient({ data }: { data: unknown }) {
             "route": "/providers",
             "min_text_contrast_x100": 380,
             "low_contrast_nodes": 3,
-            "min_surface_contrast_x100": 132,
+            "min_surface_contrast_x100": 105,
+            "max_surface_contrast_x100": 350,
             "xs_text_pct": 88,
             "bordered_boxes": 64,
             "visible_filter_chips": 20,
             "max_meta_per_item": 9,
+            "circle_indicator_count": 4,
+            "clipped_titles_count": 2,
+            "mobile_overflow_px": 48,
             "min_row_height_px": 28,
             "min_body_line_height_x100": 120
         }]
@@ -353,6 +365,17 @@ export function ProvidersClient({ data }: { data: unknown }) {
     assert!(rules.contains(&"PROOF_UI_AUDIT_TOY_FIXTURE"), "rules={rules:?}");
     assert!(rules.contains(&"PROOF_UI_RENDERED_ERGONOMICS"), "rules={rules:?}");
     assert!(rules.contains(&"PROOF_KERNEL_REJECTED"), "rules={rules:?}");
+    let ergo_msg = bad_outcome
+        .findings
+        .iter()
+        .find(|f| f.rule == "PROOF_UI_RENDERED_ERGONOMICS")
+        .unwrap()
+        .message
+        .clone();
+    assert!(ergo_msg.contains("over-contrasted wireframe border"), "msg={ergo_msg}");
+    assert!(ergo_msg.contains("circular indicator"), "msg={ergo_msg}");
+    assert!(ergo_msg.contains("clipped title"), "msg={ergo_msg}");
+    assert!(ergo_msg.contains("mobile horizontal overflow"), "msg={ergo_msg}");
 }
 
 #[test]
