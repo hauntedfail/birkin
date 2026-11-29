@@ -5,13 +5,13 @@ use crate::constants::{
     combine_exit_codes, default_hermes_home, EXIT_PASS, EXIT_TOOL_ERROR,
 };
 use crate::drift::verify_drift;
+use crate::hook_cli::{dispatch_hook, HookAction};
 use crate::live::verify_live;
 use crate::model_sync::{format_model_sync_human, sync_provider_models, ModelSyncMode};
 use crate::models::RuntimePolicy;
 use crate::ops_cli::{
-    handle_gc, handle_hook_post_edit, handle_hook_pre_commit, handle_hook_pre_complete,
-    handle_install_hooks, handle_prove, handle_receipt_verify, handle_steer, handle_sync,
-    SyncArgs,
+    handle_gc, handle_install_hooks, handle_prove, handle_receipt_verify, handle_steer,
+    handle_sync, SyncArgs,
 };
 use crate::project_cli::{
     handle_audit, handle_check, handle_eval_rules, handle_guide, handle_init, handle_review,
@@ -214,39 +214,6 @@ pub enum Commands {
     /// Workflow-contract commands (plan, unit, stage, sawyer, review-closure)
     #[command(flatten)]
     Workflow(WorkflowCommand),
-}
-
-#[derive(Subcommand, Debug)]
-pub enum HookAction {
-    #[command(name = "post-edit")]
-    PostEdit {
-        #[arg(long, num_args = 0..)]
-        files: Vec<PathBuf>,
-        #[arg(long)]
-        claude_stdin: bool,
-        #[arg(long)]
-        semantic: bool,
-        #[arg(long)]
-        block_on_error: bool,
-        #[arg(long)]
-        require_spec: bool,
-        #[arg(long, default_value = "hook")]
-        surface: String,
-    },
-    #[command(name = "pre-commit")]
-    PreCommit {
-        #[arg(default_value = ".")]
-        path: PathBuf,
-    },
-    #[command(name = "pre-complete")]
-    PreComplete {
-        #[arg(default_value = ".")]
-        path: PathBuf,
-        #[arg(long, default_value = "check,verify")]
-        require: String,
-        #[arg(long)]
-        require_clean: bool,
-    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -478,29 +445,7 @@ pub fn dispatch(cli: Cli) -> i32 {
         Commands::EvalRules { common, live } => {
             handle_eval_rules(&common.path, common.spec.as_deref(), live, common.as_json)
         }
-        Commands::Hook { action } => match action {
-            HookAction::PostEdit {
-                files,
-                claude_stdin,
-                semantic,
-                block_on_error,
-                require_spec,
-                surface,
-            } => handle_hook_post_edit(
-                &files,
-                claude_stdin,
-                semantic,
-                block_on_error,
-                require_spec,
-                &surface,
-            ),
-            HookAction::PreCommit { path } => handle_hook_pre_commit(&path),
-            HookAction::PreComplete {
-                path,
-                require,
-                require_clean,
-            } => handle_hook_pre_complete(&path, &require, require_clean),
-        },
+        Commands::Hook { action } => dispatch_hook(action),
         Commands::InstallHooks {
             path,
             target,

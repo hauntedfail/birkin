@@ -185,6 +185,19 @@ impl Default for SkillsInvariantsPolicy {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeGuardsPolicy {
+    #[serde(default)]
+    pub require_birkin_plugin_enabled: bool,
+    #[serde(default)]
+    pub require_verify_on_stop: bool,
+    #[serde(default)]
+    pub forbid_approvals_deny_patterns: Vec<String>,
+    #[serde(default)]
+    pub forbid_public_surface_tokens: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimePolicy {
@@ -202,6 +215,8 @@ pub struct RuntimePolicy {
     pub drift_invariants: DriftInvariantsPolicy,
     #[serde(default)]
     pub skills_invariants: SkillsInvariantsPolicy,
+    #[serde(default)]
+    pub runtime_guards: RuntimeGuardsPolicy,
 }
 
 impl Default for RuntimePolicy {
@@ -214,6 +229,7 @@ impl Default for RuntimePolicy {
             live_contract: LiveContractPolicy::default(),
             drift_invariants: DriftInvariantsPolicy::default(),
             skills_invariants: SkillsInvariantsPolicy::default(),
+            runtime_guards: RuntimeGuardsPolicy::default(),
         }
     }
 }

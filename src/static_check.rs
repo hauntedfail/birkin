@@ -539,6 +539,12 @@ pub fn verify_static(
         }
     }
 
+    // Layer 1E: Runtime execution guard invariants
+    findings.extend(crate::gate_audit::check_runtime_guards(
+        cfg,
+        &policy.runtime_guards,
+    ));
+
     let exit_code = if findings.iter().any(|f| f.severity == "error") {
         EXIT_STATIC
     } else {

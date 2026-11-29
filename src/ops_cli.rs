@@ -3,10 +3,10 @@
 use crate::client_sync::{format_sync_human, parse_targets, run_client_sync, SyncMode};
 use crate::constants::{default_hermes_home, home_dir, EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::gc::run_gc_scan;
-use crate::hooks::{
-    extract_claude_edited_paths, install_claude_hook, install_git_pre_commit_hook,
-    install_hermes_plugin, read_claude_stdin_payload, run_post_edit_hook, run_pre_commit_hook,
+pub use crate::hook_cli::{
+    handle_hook_post_edit, handle_hook_pre_commit, handle_hook_pre_complete, handle_hook_pre_tool,
 };
+use crate::hooks::{install_claude_hook, install_git_pre_commit_hook, install_hermes_plugin};
 use crate::ledger::{append_receipt, verify_receipts_for_current_state};
 use crate::project_init::detect_project_spec;
 use crate::project_models::{find_repo_root, find_spec_file, load_project_spec, ProjectSpec};
@@ -38,103 +38,6 @@ fn emit(data: &Value, as_json: bool, human: &str) {
     } else {
         println!("{human}");
     }
-}
-
-pub fn handle_hook_post_edit(
-    files: &[PathBuf],
-    claude_stdin: bool,
-    semantic: bool,
-    block_on_error: bool,
-    require_spec: bool,
-    surface: &str,
-) -> i32 {
-    if claude_stdin {
-        let Ok(payload) = read_claude_stdin_payload() else {
-            return EXIT_PASS;
-        };
-        let paths = extract_claude_edited_paths(&payload);
-        if paths.is_empty() {
-            return EXIT_PASS;
-        }
-        let Ok((code, findings, feedback)) =
-            run_post_edit_hook(&paths, "claude-hook", semantic, false)
-        else {
-            return EXIT_PASS;
-        };
-        if !findings.is_empty() && !feedback.is_empty() {
-            println!(
-                "{}",
-                json!({
-                    "hookSpecificOutput": {
-                        "hookEventName": "PostToolUse",
-                        "additionalContext": feedback,
-                    }
-                })
-            );
-        }
-        return if block_on_error { code } else { EXIT_PASS };
-    }
-
-    match run_post_edit_hook(files, surface, semantic, require_spec) {
-        Ok((code, _, feedback)) => {
-            if !feedback.is_empty() {
-                if code != EXIT_PASS {
-                    eprintln!("{feedback}");
-                } else {
-                    println!("{feedback}");
-                }
-            }
-            if block_on_error { code } else { EXIT_PASS }
-        }
-        Err(e) => {
-            eprintln!("ERROR: {e}");
-            EXIT_TOOL_ERROR
-        }
-    }
-}
-
-pub fn handle_hook_pre_commit(path: &Path) -> i32 {
-    let repo_root = find_repo_root(path);
-    match run_pre_commit_hook(&repo_root) {
-        Ok((code, _, feedback)) => {
-            if !feedback.is_empty() {
-                if code != EXIT_PASS {
-                    eprintln!("{feedback}");
-                } else {
-                    println!("{feedback}");
-                }
-            }
-            code
-        }
-        Err(e) => {
-            eprintln!("ERROR: {e}");
-            EXIT_TOOL_ERROR
-        }
-    }
-}
-
-pub fn handle_hook_pre_complete(path: &Path, require: &str, require_clean: bool) -> i32 {
-    let (repo_root, spec, _) = match load_or_detect(path, None) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("ERROR: {e}");
-            return EXIT_TOOL_ERROR;
-        }
-    };
-    let reqs: Vec<String> = require
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    let res = verify_receipts_for_current_state(&repo_root, &spec, &reqs, require_clean);
-    if res["status"] == "PASS" {
-        return EXIT_PASS;
-    }
-    eprintln!(
-        "[birkin] Missing passing receipts for exact current revision: missing={}",
-        res["missing"]
-    );
-    EXIT_STATIC
 }
 
 pub fn handle_install_hooks(

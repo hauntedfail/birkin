@@ -49,6 +49,7 @@ architecture:
     - name: utils
       paths:
         - "src/config_utils.rs"
+        - "src/gate_audit.rs"
         - "src/imports_parser.rs"
         - "src/lean_kernel.rs"
         - "src/ledger.rs"
@@ -70,6 +71,7 @@ architecture:
         - "src/lean_certify.rs"
         - "src/ops_contract.rs"
         - "src/plan_contract.rs"
+        - "src/pre_tool_guard.rs"
         - "src/project_init.rs"
         - "src/prove.rs"
         - "src/prove_audit.rs"
@@ -99,6 +101,7 @@ architecture:
     - name: cli
       paths:
         - "src/cli.rs"
+        - "src/hook_cli.rs"
         - "src/project_cli.rs"
         - "src/ops_cli.rs"
         - "src/workflow_cli.rs"
@@ -120,6 +123,7 @@ architecture:
         - "src/stage_contract.rs"
         - "src/review_closure.rs"
         - "src/constants.rs"
+        - "src/gate_audit.rs"
         - "src/glob.rs"
         - "src/models.rs"
         - "src/project_models.rs"
@@ -131,6 +135,7 @@ architecture:
         - "src/lean_certify.rs"
         - "src/ops_contract.rs"
         - "src/plan_contract.rs"
+        - "src/pre_tool_guard.rs"
         - "src/static_check.rs"
         - "src/prove_lean.rs"
       forbid_patterns:
@@ -196,7 +201,9 @@ invariants:
         - "src/stage_contract.rs"
         - "src/review_closure.rs"
         - "src/sensors.rs"
+        - "src/gate_audit.rs"
         - "src/guides.rs"
+        - "src/pre_tool_guard.rs"
         - "src/prove.rs"
         - "src/prove_audit.rs"
         - "src/prove_lean.rs"

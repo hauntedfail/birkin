@@ -44,9 +44,20 @@ drift_invariants:
   check_code_sha_vs_repo_head: true
 
 skills_invariants:
-  # Forbid harness/workflow skill names matching these case-insensitive glob patterns.
+  # Forbid workflow skill names matching these case-insensitive glob patterns.
   forbidden_name_patterns:
     - "*-hub"
     - "*-hub-*"
     - "hub"
     - "*software-process*"
+
+runtime_guards:
+  # Require the native Birkin plugin to be enabled under plugins.enabled.
+  require_birkin_plugin_enabled: true
+  # Require agent.verify_on_stop: true so pre_verify gates run before turn completion.
+  require_verify_on_stop: true
+  # Forbid blanket approvals.deny wildcard workarounds.
+  forbid_approvals_deny_patterns:
+    - "sfltool*"
+  # Optional internal host aliases forbidden in user-facing UI/public files via pre-tool guards.
+  forbid_public_surface_tokens: []

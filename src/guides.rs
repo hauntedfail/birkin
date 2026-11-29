@@ -118,109 +118,7 @@ fn collect_doc_files(repo_root: &Path, spec: &ProjectSpec) -> Vec<PathBuf> {
     files
 }
 
-fn is_release_only_workflow(val: &serde_yaml::Value) -> bool {
-    let key = |s: &str| serde_yaml::Value::String(s.into());
-    let Some(on_map) = val
-        .as_mapping()
-        .and_then(|m| m.get(key("on")))
-        .and_then(serde_yaml::Value::as_mapping)
-    else {
-        return false;
-    };
-    if on_map.contains_key(key("pull_request")) {
-        return false;
-    }
-    if let Some(push) = on_map.get(key("push")).and_then(serde_yaml::Value::as_mapping) {
-        return push.contains_key(key("tags")) && !push.contains_key(key("branches"));
-    }
-    on_map.contains_key(key("release"))
-}
-
-/// Extract `(workflow_rel_path, command_line)` pairs from `.github/workflows/*.yml|yaml`.
-pub fn extract_ci_run_commands(repo_root: &Path) -> Vec<(String, String)> {
-    let wf_dir = repo_root.join(".github").join("workflows");
-    if !wf_dir.is_dir() {
-        return Vec::new();
-    }
-    let mut wf_files: Vec<PathBuf> = fs::read_dir(&wf_dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && matches!(
-                    p.extension().and_then(|e| e.to_str()),
-                    Some("yml") | Some("yaml")
-                )
-        })
-        .collect();
-    wf_files.sort();
-
-    let mut commands = Vec::new();
-    for wf in wf_files {
-        let rel = rel_posix(&wf, repo_root);
-        let Ok(text) = fs::read_to_string(&wf) else { continue; };
-        let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(&text) else { continue; };
-        if is_release_only_workflow(&val) {
-            continue;
-        }
-        let Some(jobs) = val
-            .as_mapping()
-            .and_then(|m| m.get(serde_yaml::Value::String("jobs".into())))
-            .and_then(serde_yaml::Value::as_mapping)
-        else {
-            continue;
-        };
-        for job in jobs.values() {
-            let Some(steps) = job
-                .as_mapping()
-                .and_then(|m| m.get(serde_yaml::Value::String("steps".into())))
-                .and_then(serde_yaml::Value::as_sequence)
-            else {
-                continue;
-            };
-            for step in steps {
-                if let Some(run_val) = step
-                    .as_mapping()
-                    .and_then(|m| m.get(serde_yaml::Value::String("run".into())))
-                    .and_then(serde_yaml::Value::as_str)
-                {
-                    for line in run_val.lines() {
-                        let cleaned = line.trim();
-                        if !cleaned.is_empty() && !cleaned.starts_with('#') {
-                            commands.push((rel.clone(), cleaned.to_string()));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    commands
-}
-
-fn is_verify_like_ci_cmd(cmd: &str) -> bool {
-    let low = cmd.to_lowercase();
-    const SKIPS: &[&str] = &[
-        "pip install", "npm ci", "npm install", "pnpm install", "yarn install", "bun install",
-        "cargo fetch", "go mod download", "apt-get", "brew install", "uv sync",
-        "elan default", "elan toolchain",
-    ];
-    if SKIPS.iter().any(|s| low.contains(s)) {
-        return false;
-    }
-    const TOKENS: &[&str] = &[
-        "pytest", "ruff", "mypy", "pyright", "go test", "go vet", "golangci-lint",
-        "cargo test", "cargo clippy", "cargo check", "lake build", "lake exe",
-        "npm test", "npm run lint", "npm run test", "npm run typecheck",
-        "pnpm test", "pnpm run", "bun test", "bun run ", "vitest", "jest", "eslint", "tsc",
-    ];
-    if TOKENS.iter().any(|t| low.contains(t)) {
-        return true;
-    }
-    low.starts_with("birkin ") || low.contains("&& birkin ") || low.contains("; birkin ")
-}
+pub use crate::gate_audit::extract_ci_run_commands;
 
 pub fn audit_guides(
     repo_root: &Path,
@@ -391,13 +289,14 @@ pub fn audit_guides(
         }
     }
 
-    // 4. Local verify vs CI parity
+    // 4. Local verify vs CI parity & fail-closed gate integrity
+    let verify_like = crate::gate_audit::extract_verify_like_ci_commands(repo_root);
+    findings.extend(crate::gate_audit::audit_gate_integrity(
+        repo_root,
+        spec,
+        &verify_like,
+    ));
     if spec.verify.check_ci_parity {
-        let ci_cmds = extract_ci_run_commands(repo_root);
-        let verify_like: Vec<(String, String)> = ci_cmds
-            .into_iter()
-            .filter(|(_, c)| is_verify_like_ci_cmd(c))
-            .collect();
         let declared_cmds: Vec<String> = spec
             .verify
             .commands

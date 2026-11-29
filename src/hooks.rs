@@ -131,6 +131,13 @@ pub fn run_post_edit_hook(
     let (spec, _) = load_project_spec(&repo_root, None)?;
     let (mut findings, checked_rel) = run_project_sensors(&repo_root, &spec, Some(file_paths));
 
+    if file_paths
+        .iter()
+        .any(|p| crate::gate_audit::is_birkin_spec_path(p))
+    {
+        findings.extend(audit_guides(&repo_root, &spec, None));
+    }
+
     if include_semantic && spec.semantic.enabled && !spec.semantic.rules.is_empty() {
         let (_, sem_findings, _) =
             run_semantic_review(&repo_root, &spec, false, None, Some(file_paths));
@@ -366,7 +373,7 @@ pub fn render_hermes_plugin_yaml() -> String {
     concat!(
         "name: birkin\nversion: \"",
         env!("CARGO_PKG_VERSION"),
-        "\"\ndescription: \"Real-time Birkin native computational feedback on write_file and patch edits.\"\nauthor: hauntedfail\nkind: standalone\nprovides_hooks:\n  - transform_tool_result\n"
+        "\"\ndescription: \"Real-time Birkin native pre-tool guards, post-edit feedback, and pre-verify completion gates.\"\nauthor: hauntedfail\nkind: standalone\nprovides_hooks:\n  - pre_tool_call\n  - transform_tool_result\n  - pre_verify\n"
     )
     .to_string()
 }
@@ -374,11 +381,12 @@ pub fn render_hermes_plugin_yaml() -> String {
 pub fn render_hermes_plugin_init_py(birkin_bin: &str) -> String {
     let bin_escaped = birkin_bin.replace('\\', "\\\\").replace('"', "\\\"");
     format!(
-        r#""""Hermes Agent native plugin delegating edit feedback to the native Birkin Rust binary."""
+        r#""""Hermes Agent native plugin delegating pre-tool, post-edit, and pre-verify gates to Birkin."""
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -386,6 +394,8 @@ from typing import Any
 
 _BIRKIN_BIN = "{bin_escaped}"
 _EDIT_TOOLS = frozenset({{"write_file", "patch"}})
+_GUARDED_TOOLS = frozenset({{"terminal", "bash", "run_command", "write_file", "patch"}})
+_SPEC_NAMES = (".birkin/config.yaml", ".birkin/config.yml", "birkin.yaml")
 
 
 def _resolve_bin() -> str | None:
@@ -394,17 +404,66 @@ def _resolve_bin() -> str | None:
     return shutil.which(_BIRKIN_BIN if _BIRKIN_BIN and not Path(_BIRKIN_BIN).is_absolute() else "birkin")
 
 
-def _extract_path(args: Any) -> Path | None:
+def _parse_args(args: Any) -> dict[str, Any] | None:
     if isinstance(args, str):
         try:
             args = json.loads(args)
         except ValueError:
             return None
-    if not isinstance(args, dict):
+    return args if isinstance(args, dict) else None
+
+
+def _extract_path(args: Any) -> Path | None:
+    parsed = _parse_args(args)
+    if not parsed:
         return None
-    raw = args.get("path") or args.get("file_path")
+    raw = parsed.get("path") or parsed.get("file_path")
     if isinstance(raw, str) and raw.strip():
         return Path(raw.strip())
+    return None
+
+
+def _find_birkin_repo_root(path: Path) -> Path | None:
+    cur = path if path.is_dir() else path.parent
+    for _ in range(16):
+        if any((cur / rel).is_file() for rel in _SPEC_NAMES):
+            return cur
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
+def on_pre_tool_call(tool_name: str = "", args: Any = None, **kwargs: Any) -> dict[str, str] | None:
+    """Block unsafe auth-prompt retries, deploy hygiene violations, gate weakening, and host leaks."""
+    if tool_name not in _GUARDED_TOOLS:
+        return None
+    parsed = _parse_args(args)
+    if not parsed:
+        return None
+    birkin_bin = _resolve_bin()
+    if not birkin_bin:
+        return None
+    session_id = str(kwargs.get("session_id") or "")
+    state_dir = str(Path(os.environ.get("TMPDIR") or Path.home() / ".hermes/cache/scratch"))
+    try:
+        cmd = [birkin_bin, "hook", "pre-tool", "--tool", tool_name, "--json-stdin", "--state-dir", state_dir]
+        if session_id:
+            cmd.extend(["--session-id", session_id])
+        proc = subprocess.run(
+            cmd, input=json.dumps(parsed, ensure_ascii=False), capture_output=True, text=True, timeout=5, check=False
+        )
+        if proc.returncode == 0:
+            return None
+        out = (proc.stdout or proc.stderr or "").strip()
+        if out.startswith("{{"):
+            data = json.loads(out)
+            if isinstance(data, dict) and data.get("action") == "block" and data.get("message"):
+                return {{"action": "block", "message": str(data["message"])}}
+        if out:
+            return {{"action": "block", "message": out}}
+    except Exception:
+        return None
     return None
 
 
@@ -421,10 +480,7 @@ def transform_tool_result(tool_name: str = "", args: Any = None, **kwargs: Any) 
     try:
         proc = subprocess.run(
             [birkin_bin, "hook", "post-edit", "--surface", "hermes-plugin", "--files", str(target)],
-            capture_output=True,
-            text=True,
-            timeout=8,
-            check=False,
+            capture_output=True, text=True, timeout=8, check=False,
         )
         feedback = (proc.stderr or proc.stdout or "").strip()
         if not feedback:
@@ -438,13 +494,52 @@ def transform_tool_result(tool_name: str = "", args: Any = None, **kwargs: Any) 
                     return json.dumps(parsed, ensure_ascii=False)
             except ValueError:
                 return raw_result + "\n\n" + feedback
-        return None
     except Exception:
         return None
+    return None
+
+
+def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, **kwargs: Any) -> dict[str, str] | None:
+    """Require passing revision-pinned Birkin receipts before finishing code edits."""
+    if not changed_paths or attempt >= 2:
+        return None
+    birkin_bin = _resolve_bin()
+    if not birkin_bin:
+        return None
+    roots: list[Path] = []
+    seen: set[str] = set()
+    for raw in changed_paths:
+        root = _find_birkin_repo_root(Path(raw).expanduser())
+        if root is not None:
+            key = str(root.resolve())
+            if key not in seen:
+                seen.add(key)
+                roots.append(root)
+    failures: list[str] = []
+    for root in roots:
+        try:
+            proc = subprocess.run(
+                [birkin_bin, "hook", "pre-complete", str(root), "--require", "check,verify", "--auto-proofs"],
+                capture_output=True, text=True, timeout=10, check=False,
+            )
+            if proc.returncode != 0:
+                msg = (proc.stderr or proc.stdout or "Missing Birkin verification receipts.").strip()
+                failures.append(f"{{root.name}}: {{msg}}")
+        except Exception:
+            continue
+    if failures:
+        joined = "\n".join(f"- {{line}}" for line in failures)
+        return {{
+            "action": "continue",
+            "message": "[birkin pre-verify] Complete verification before reporting done:\n" + joined + "\nRun `birkin check --run-verify`, `birkin prove` (if proofs declared), and `birkin receipt verify`.",
+        }}
+    return None
 
 
 def register(ctx: Any) -> None:
+    ctx.register_hook("pre_tool_call", on_pre_tool_call)
     ctx.register_hook("transform_tool_result", transform_tool_result)
+    ctx.register_hook("pre_verify", on_pre_verify)
 "#
     )
 }
