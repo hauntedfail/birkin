@@ -256,6 +256,8 @@ pub fn handle_prove(
         meta.insert("forbidden_imports_proved".into(), json!(outcome.forbidden_imports_proved));
         meta.insert("state_machines".into(), json!(outcome.state_machine_ids));
         meta.insert("policies".into(), json!(outcome.policy_ids));
+        meta.insert("ui_uniformity_proved".into(), json!(outcome.ui_uniformity_proved));
+        meta.insert("data_relations_proved".into(), json!(outcome.data_relations_proved));
         meta.insert("custom_projects".into(), json!(outcome.custom_projects));
         if let Ok(rcpt) = append_receipt(
             &repo_root,
@@ -288,6 +290,8 @@ pub fn handle_prove(
         "forbidden_imports_proved": outcome.forbidden_imports_proved,
         "state_machines": outcome.state_machine_ids,
         "policies": outcome.policy_ids,
+        "ui_uniformity_proved": outcome.ui_uniformity_proved,
+        "data_relations_proved": outcome.data_relations_proved,
         "custom_projects": outcome.custom_projects,
         "theorems_proved": outcome.theorems_proved,
         "axioms_audited": outcome.axioms_audited,
@@ -328,6 +332,12 @@ pub fn handle_prove(
             "  [{proved_tag}] policies: {}",
             outcome.policy_ids.join(", ")
         ));
+    }
+    if outcome.ui_uniformity_proved {
+        lines.push(format!("  [{proved_tag}] ui uniformity: Lean 4 theorems verified"));
+    }
+    if outcome.data_relations_proved {
+        lines.push(format!("  [{proved_tag}] data relations: Lean 4 route/source/sync theorems verified"));
     }
     for cp in &outcome.custom_projects {
         lines.push(format!(

@@ -297,3 +297,111 @@ theorem smAllReachableBool_sound {sm : StateMachine} (h : smAllReachableBool sm 
   intro x hx
   cases List.mem_singleton.mp hx
   exact SmReachable.refl sm.initial
+
+structure UiPageTemplateFact where
+  pagePath : String
+  matchedTemplate : Option String
+  deriving DecidableEq, Repr
+
+def uiPageTemplateValid (approved : List String) (p : UiPageTemplateFact) : Bool :=
+  match p.matchedTemplate with
+  | some t => approved.contains t
+  | none => false
+
+def allUiPagesUseApprovedTemplates (approved : List String) (pages : List UiPageTemplateFact) : Bool :=
+  pages.all (uiPageTemplateValid approved)
+
+theorem allUiPagesUseApprovedTemplates_sound {approved : List String} {pages : List UiPageTemplateFact}
+    (h : allUiPagesUseApprovedTemplates approved pages = true) :
+    ∀ p ∈ pages, uiPageTemplateValid approved p = true := by
+  intro p hp
+  exact List.all_eq_true.mp h p hp
+
+structure CodeViolationFact where
+  ruleId : String
+  filePath : String
+  lineNum : Nat
+  detail : String
+  deriving DecidableEq, Repr
+
+def noViolationsBool (vs : List CodeViolationFact) : Bool :=
+  vs.isEmpty
+
+theorem noViolationsBool_sound {vs : List CodeViolationFact} (h : noViolationsBool vs = true) :
+    vs = [] := by
+  cases vs with
+  | nil => rfl
+  | cons _ _ => simp [noViolationsBool] at h
+
+structure DataRouteSpecFact where
+  path : String
+  kind : String
+  requiredSources : List String
+  requireAuthGuard : Bool
+  requireLiveSync : Bool
+  requireProjector : Bool
+  deriving DecidableEq, Repr
+
+structure DataObservedRouteFact where
+  path : String
+  observedSources : List String
+  hasAuthGuard : Bool
+  hasLiveSync : Bool
+  hasProjector : Bool
+  deriving DecidableEq, Repr
+
+def findObservedRoute (obs : List DataObservedRouteFact) (path : String) : Option DataObservedRouteFact :=
+  obs.find? (fun r => r.path == path)
+
+def allDiscoveredRoutesDeclared (discovered : List String) (declared : List DataRouteSpecFact) : Bool :=
+  discovered.all (fun p => declared.any (fun d => d.path == p))
+
+theorem allDiscoveredRoutesDeclared_sound {discovered : List String} {declared : List DataRouteSpecFact}
+    (h : allDiscoveredRoutesDeclared discovered declared = true) :
+    ∀ p ∈ discovered, ∃ d ∈ declared, d.path = p := by
+  intro p hp
+  have hb := List.all_eq_true.mp h p hp
+  rcases List.any_eq_true.mp hb with ⟨d, hd, hpeq⟩
+  exact ⟨d, hd, beq_iff_eq.mp hpeq⟩
+
+def allDeclaredRoutesExist (discovered : List String) (declared : List DataRouteSpecFact) : Bool :=
+  declared.all (fun d => discovered.contains d.path)
+
+theorem allDeclaredRoutesExist_sound {discovered : List String} {declared : List DataRouteSpecFact}
+    (h : allDeclaredRoutesExist discovered declared = true) :
+    ∀ d ∈ declared, d.path ∈ discovered := by
+  intro d hd
+  have hb := List.all_eq_true.mp h d hd
+  exact List.contains_iff_mem.mp hb
+
+def routeSourcesBound (sources : List String) (obs : List DataObservedRouteFact) (d : DataRouteSpecFact) : Bool :=
+  d.requiredSources.all (fun s => sources.contains s) &&
+  match findObservedRoute obs d.path with
+  | none => false
+  | some o => d.requiredSources.all (fun s => o.observedSources.contains s)
+
+def allRoutesSourcesBound (sources : List String) (obs : List DataObservedRouteFact) (declared : List DataRouteSpecFact) : Bool :=
+  declared.all (routeSourcesBound sources obs)
+
+theorem allRoutesSourcesBound_sound {sources : List String} {obs : List DataObservedRouteFact}
+    {declared : List DataRouteSpecFact} (h : allRoutesSourcesBound sources obs declared = true) :
+    ∀ d ∈ declared, routeSourcesBound sources obs d = true := by
+  intro d hd
+  exact List.all_eq_true.mp h d hd
+
+def routeGuardsValid (obs : List DataObservedRouteFact) (d : DataRouteSpecFact) : Bool :=
+  match findObservedRoute obs d.path with
+  | none => false
+  | some o =>
+    (!d.requireAuthGuard || o.hasAuthGuard) &&
+    (!d.requireLiveSync || o.hasLiveSync) &&
+    (!d.requireProjector || o.hasProjector)
+
+def allRoutesGuardsValid (obs : List DataObservedRouteFact) (declared : List DataRouteSpecFact) : Bool :=
+  declared.all (routeGuardsValid obs)
+
+theorem allRoutesGuardsValid_sound {obs : List DataObservedRouteFact} {declared : List DataRouteSpecFact}
+    (h : allRoutesGuardsValid obs declared = true) :
+    ∀ d ∈ declared, routeGuardsValid obs d = true := by
+  intro d hd
+  exact List.all_eq_true.mp h d hd

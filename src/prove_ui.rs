@@ -1,0 +1,369 @@
+//! Source-extracted Lean 4 formal proof extractor and emitter for `proofs.ui_uniformity`.
+
+use crate::glob::matches_any;
+use crate::imports_parser::{detect_go_module, extract_imports_for_file};
+use crate::project_models::{ProjectFinding, ProjectSpec};
+use crate::proof_models::UiUniformityProofSpec;
+use crate::prove_lean::escape_lean_str;
+use crate::sensors::collect_target_files;
+use regex::Regex;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageTemplateFact {
+    pub page_path: String,
+    pub matched_template: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeViolationFact {
+    pub rule_id: String,
+    pub file_path: String,
+    pub line_num: usize,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UiUniformityFacts {
+    pub approved_templates: Vec<String>,
+    pub local_ui_violations: Vec<CodeViolationFact>,
+    pub page_templates: Vec<PageTemplateFact>,
+    pub forbidden_component_hits: Vec<CodeViolationFact>,
+    pub manual_refresh_hits: Vec<CodeViolationFact>,
+    pub forbidden_badge_tone_hits: Vec<CodeViolationFact>,
+}
+
+pub(crate) fn rel_posix(path: &Path, root: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    Some(
+        rel.components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+pub(crate) fn lean_str_list(items: &[String]) -> String {
+    if items.is_empty() {
+        return "[]".into();
+    }
+    let inner: Vec<String> = items.iter().map(|s| escape_lean_str(s)).collect();
+    format!("[{}]", inner.join(", "))
+}
+
+pub(crate) fn lean_violations_list(items: &[CodeViolationFact]) -> String {
+    if items.is_empty() {
+        return "[]".into();
+    }
+    let inner: Vec<String> = items
+        .iter()
+        .map(|v| {
+            format!(
+                "{{ ruleId := {}, filePath := {}, lineNum := {}, detail := {} }}",
+                escape_lean_str(&v.rule_id),
+                escape_lean_str(&v.file_path),
+                v.line_num,
+                escape_lean_str(&v.detail),
+            )
+        })
+        .collect();
+    format!("[{}]", inner.join(", "))
+}
+
+pub(crate) fn collect_reachable_ts_files(
+    start_rel: &str,
+    repo_root: &Path,
+    go_mod: Option<&str>,
+    max_depth: usize,
+) -> Vec<(String, String)> {
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut queue: Vec<(String, usize)> = vec![(start_rel.to_string(), 0)];
+    let mut out = Vec::new();
+
+    while let Some((rel, depth)) = queue.pop() {
+        if !visited.insert(rel.clone()) {
+            continue;
+        }
+        let abs = repo_root.join(&rel);
+        let Ok(content) = fs::read_to_string(&abs) else {
+            continue;
+        };
+        if depth < max_depth {
+            for edge in extract_imports_for_file(&abs, repo_root, go_mod) {
+                if let Some(resolved) = edge.resolved_path {
+                    if !visited.contains(&resolved) {
+                        queue.push((resolved, depth + 1));
+                    }
+                }
+            }
+        }
+        out.push((rel, content));
+    }
+    out
+}
+
+fn find_template_in_sources(sources: &[(String, String)], approved: &[String]) -> Option<String> {
+    for tpl in approved {
+        let jsx_open = format!("<{tpl}");
+        for (_, content) in sources {
+            if let Some(idx) = content.find(&jsx_open) {
+                let after = content.as_bytes().get(idx + jsx_open.len()).copied();
+                if matches!(after, Some(b' ' | b'\n' | b'\r' | b'\t' | b'>' | b'/')) {
+                    return Some(tpl.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extract concrete UI uniformity facts and actionable counterexample findings.
+pub fn extract_ui_uniformity_facts(
+    repo_root: &Path,
+    spec: &ProjectSpec,
+    ui: &UiUniformityProofSpec,
+) -> (UiUniformityFacts, Vec<ProjectFinding>) {
+    let resolved_root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    let targets = collect_target_files(&resolved_root, spec, None);
+    let go_mod = detect_go_module(&resolved_root);
+
+    let mut facts = UiUniformityFacts {
+        approved_templates: ui.approved_templates.clone(),
+        ..Default::default()
+    };
+    let mut findings = Vec::new();
+
+    let manual_refresh_re = Regex::new(
+        r#"(?:\bRefreshCw\b|aria-label=["'][^"']*(?:Refresh|Sync now)[^"']*["']|title=["'][^"']*(?:Refresh|Sync now)[^"']*["']|>\s*(?:Refresh|Sync now)\s*<)"#,
+    )
+    .expect("valid manual refresh regex");
+
+    let mut rel_files: Vec<(String, PathBuf)> = targets
+        .into_iter()
+        .filter_map(|p| rel_posix(&p, &resolved_root).map(|r| (r, p)))
+        .collect();
+    rel_files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (rel, abs) in &rel_files {
+        if !ui.forbid_local_ui_globs.is_empty() && matches_any(rel, &ui.forbid_local_ui_globs) {
+            facts.local_ui_violations.push(CodeViolationFact {
+                rule_id: "UI_LOCAL_PRIMITIVE_FORBIDDEN".into(),
+                file_path: rel.clone(),
+                line_num: 1,
+                detail: format!("local UI primitive '{rel}' duplicates '{}'", ui.ui_package),
+            });
+            findings.push(ProjectFinding {
+                rule: "PROOF_UI_LOCAL_PRIMITIVE".into(),
+                category: "proof".into(),
+                severity: "error".into(),
+                file: Some(rel.clone()),
+                line: Some(1),
+                message: format!(
+                    "Local UI primitive '{rel}' exists; UI primitives must be consumed from '{}'.",
+                    ui.ui_package
+                ),
+                remediation: format!(
+                    "Remove '{rel}' and import the shared primitive from '{}'.",
+                    ui.ui_package
+                ),
+                details: BTreeMap::new(),
+            });
+        }
+
+        if !ui.page_globs.is_empty()
+            && matches_any(rel, &ui.page_globs)
+            && !matches_any(rel, &ui.exempt_pages)
+        {
+            let reachable = collect_reachable_ts_files(rel, &resolved_root, go_mod.as_deref(), 2);
+            let matched = find_template_in_sources(&reachable, &ui.approved_templates);
+            if matched.is_none() {
+                findings.push(ProjectFinding {
+                    rule: "PROOF_UI_PAGE_TEMPLATE_MISSING".into(),
+                    category: "proof".into(),
+                    severity: "error".into(),
+                    file: Some(rel.clone()),
+                    line: Some(1),
+                    message: format!(
+                        "Page '{rel}' does not render any approved layout template ({}).",
+                        ui.approved_templates.join(", ")
+                    ),
+                    remediation: format!(
+                        "Compose '{rel}' (or its client view) with one of [{}] from '{}'.",
+                        ui.approved_templates.join(", "),
+                        ui.ui_package
+                    ),
+                    details: BTreeMap::new(),
+                });
+            }
+            facts.page_templates.push(PageTemplateFact {
+                page_path: rel.clone(),
+                matched_template: matched,
+            });
+        }
+
+        let in_ui_surface = (!ui.page_globs.is_empty() && matches_any(rel, &ui.page_globs))
+            || (!ui.feature_globs.is_empty() && matches_any(rel, &ui.feature_globs));
+        if !in_ui_surface {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(abs) else {
+            continue;
+        };
+
+        for (idx, line) in content.lines().enumerate() {
+            let line_num = idx + 1;
+            for comp in &ui.forbid_components {
+                let tag = format!("<{comp}");
+                if line.contains(&tag)
+                    || (line.contains("import") && line.contains(comp.as_str()))
+                {
+                    facts.forbidden_component_hits.push(CodeViolationFact {
+                        rule_id: "UI_FORBIDDEN_COMPONENT".into(),
+                        file_path: rel.clone(),
+                        line_num,
+                        detail: comp.clone(),
+                    });
+                    findings.push(ProjectFinding {
+                        rule: "PROOF_UI_FORBIDDEN_COMPONENT".into(),
+                        category: "proof".into(),
+                        severity: "error".into(),
+                        file: Some(rel.clone()),
+                        line: Some(line_num),
+                        message: format!(
+                            "Forbidden UI component '{comp}' referenced in '{rel}:{line_num}'."
+                        ),
+                        remediation: format!(
+                            "Replace '{comp}' with calm monochrome primitives from '{}'.",
+                            ui.ui_package
+                        ),
+                        details: BTreeMap::new(),
+                    });
+                }
+            }
+
+            if ui.forbid_manual_refresh && manual_refresh_re.is_match(line) {
+                facts.manual_refresh_hits.push(CodeViolationFact {
+                    rule_id: "UI_MANUAL_REFRESH_FORBIDDEN".into(),
+                    file_path: rel.clone(),
+                    line_num,
+                    detail: line.trim().chars().take(80).collect(),
+                });
+                findings.push(ProjectFinding {
+                    rule: "PROOF_UI_MANUAL_REFRESH".into(),
+                    category: "proof".into(),
+                    severity: "error".into(),
+                    file: Some(rel.clone()),
+                    line: Some(line_num),
+                    message: format!(
+                        "Manual refresh UI control found in '{rel}:{line_num}'; data must sync automatically on-demand."
+                    ),
+                    remediation: "Remove the manual Refresh/Sync button or icon and rely on live background sync.".into(),
+                    details: BTreeMap::new(),
+                });
+            }
+
+            for tone in &ui.forbid_badge_tones {
+                let single = format!("tone='{tone}'");
+                let double = format!("tone=\"{tone}\"");
+                if (line.contains(&single) || line.contains(&double))
+                    && (line.contains("Badge") || line.contains("badge") || line.contains("tone="))
+                    && !line.contains("InlineNotice")
+                    && !line.contains("StatusDot")
+                {
+                    facts.forbidden_badge_tone_hits.push(CodeViolationFact {
+                        rule_id: "UI_FORBIDDEN_BADGE_TONE".into(),
+                        file_path: rel.clone(),
+                        line_num,
+                        detail: tone.clone(),
+                    });
+                    findings.push(ProjectFinding {
+                        rule: "PROOF_UI_FORBIDDEN_BADGE_TONE".into(),
+                        category: "proof".into(),
+                        severity: "error".into(),
+                        file: Some(rel.clone()),
+                        line: Some(line_num),
+                        message: format!(
+                            "Forbidden badge tone '{tone}' in '{rel}:{line_num}'."
+                        ),
+                        remediation: "Use calm monochrome Badge tones (neutral, accent, warn, danger) or StatusDot.".into(),
+                        details: BTreeMap::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    (facts, findings)
+}
+
+/// Emit Lean 4 definitions and kernel-checked theorems for UI uniformity.
+pub fn emit_ui_uniformity_lean(
+    facts: &UiUniformityFacts,
+    out: &mut String,
+    theorems: &mut Vec<String>,
+) {
+    out.push_str(&format!(
+        "\ndef uiApprovedTemplates : List String := {}\n",
+        lean_str_list(&facts.approved_templates)
+    ));
+    out.push_str(&format!(
+        "def uiLocalPrimitiveViolations : List CodeViolationFact := {}\n",
+        lean_violations_list(&facts.local_ui_violations)
+    ));
+    out.push_str(
+        "theorem ui_no_local_ui_primitives : uiLocalPrimitiveViolations = [] :=\n  noViolationsBool_sound (by decide)\n",
+    );
+    theorems.push("BirkinProof.ui_no_local_ui_primitives".into());
+
+    let pages: Vec<String> = facts
+        .page_templates
+        .iter()
+        .map(|p| {
+            let tpl = match &p.matched_template {
+                Some(t) => format!("some {}", escape_lean_str(t)),
+                None => "none".into(),
+            };
+            format!(
+                "{{ pagePath := {}, matchedTemplate := {tpl} }}",
+                escape_lean_str(&p.page_path)
+            )
+        })
+        .collect();
+    out.push_str(&format!(
+        "def uiPageTemplates : List UiPageTemplateFact := [{}]\n",
+        pages.join(", ")
+    ));
+    out.push_str(
+        "theorem ui_pages_use_approved_templates : ∀ p ∈ uiPageTemplates, uiPageTemplateValid uiApprovedTemplates p = true :=\n  allUiPagesUseApprovedTemplates_sound (by decide)\n",
+    );
+    theorems.push("BirkinProof.ui_pages_use_approved_templates".into());
+
+    out.push_str(&format!(
+        "def uiForbiddenComponentHits : List CodeViolationFact := {}\n",
+        lean_violations_list(&facts.forbidden_component_hits)
+    ));
+    out.push_str(
+        "theorem ui_no_forbidden_components : uiForbiddenComponentHits = [] :=\n  noViolationsBool_sound (by decide)\n",
+    );
+    theorems.push("BirkinProof.ui_no_forbidden_components".into());
+
+    out.push_str(&format!(
+        "def uiManualRefreshHits : List CodeViolationFact := {}\n",
+        lean_violations_list(&facts.manual_refresh_hits)
+    ));
+    out.push_str(
+        "theorem ui_no_manual_refresh : uiManualRefreshHits = [] :=\n  noViolationsBool_sound (by decide)\n",
+    );
+    theorems.push("BirkinProof.ui_no_manual_refresh".into());
+
+    out.push_str(&format!(
+        "def uiForbiddenBadgeToneHits : List CodeViolationFact := {}\n",
+        lean_violations_list(&facts.forbidden_badge_tone_hits)
+    ));
+    out.push_str(
+        "theorem ui_no_forbidden_badge_tones : uiForbiddenBadgeToneHits = [] :=\n  noViolationsBool_sound (by decide)\n",
+    );
+    theorems.push("BirkinProof.ui_no_forbidden_badge_tones".into());
+}

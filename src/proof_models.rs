@@ -115,6 +115,88 @@ pub struct LeanProjectSpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub struct UiUniformityProofSpec {
+    #[serde(default)]
+    pub ui_package: String,
+    #[serde(default)]
+    pub forbid_local_ui_globs: Vec<String>,
+    #[serde(default)]
+    pub page_globs: Vec<String>,
+    #[serde(default)]
+    pub feature_globs: Vec<String>,
+    #[serde(default)]
+    pub approved_templates: Vec<String>,
+    #[serde(default)]
+    pub exempt_pages: Vec<String>,
+    #[serde(default)]
+    pub forbid_components: Vec<String>,
+    #[serde(default)]
+    pub forbid_badge_tones: Vec<String>,
+    #[serde(default = "default_true")]
+    pub forbid_manual_refresh: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DataSourceSpec {
+    pub id: String,
+    #[serde(default)]
+    pub module_patterns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DataRouteSpec {
+    pub path: String,
+    pub kind: String,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub auth_guards: Vec<String>,
+    #[serde(default)]
+    pub live_sync: bool,
+    #[serde(default)]
+    pub projector_patterns: Vec<String>,
+    #[serde(default)]
+    pub public_endpoint: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HardcodedPatternSpec {
+    pub id: String,
+    #[serde(default)]
+    pub globs: Vec<String>,
+    pub pattern: String,
+    #[serde(default)]
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DataRelationsProofSpec {
+    #[serde(default)]
+    pub page_globs: Vec<String>,
+    #[serde(default)]
+    pub api_globs: Vec<String>,
+    #[serde(default)]
+    pub client_globs: Vec<String>,
+    #[serde(default)]
+    pub sources: Vec<DataSourceSpec>,
+    #[serde(default)]
+    pub routes: Vec<DataRouteSpec>,
+    #[serde(default)]
+    pub live_sync_markers: Vec<String>,
+    #[serde(default = "default_true")]
+    pub forbid_frozen_initial_state: bool,
+    #[serde(default)]
+    pub frozen_state_exemptions: Vec<String>,
+    #[serde(default)]
+    pub forbid_hardcoded_patterns: Vec<HardcodedPatternSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct ProofsSpec {
     #[serde(default)]
     pub emit_path: Option<String>,
@@ -134,6 +216,10 @@ pub struct ProofsSpec {
     pub policies: Vec<PolicyProofSpec>,
     #[serde(default)]
     pub lean_projects: Vec<LeanProjectSpec>,
+    #[serde(default)]
+    pub ui_uniformity: Option<UiUniformityProofSpec>,
+    #[serde(default)]
+    pub data_relations: Option<DataRelationsProofSpec>,
 }
 
 impl Default for ProofsSpec {
@@ -148,6 +234,8 @@ impl Default for ProofsSpec {
             state_machines: Vec::new(),
             policies: Vec::new(),
             lean_projects: Vec::new(),
+            ui_uniformity: None,
+            data_relations: None,
         }
     }
 }
@@ -214,6 +302,66 @@ impl ProofsSpec {
             }
             if lp.dir.trim().is_empty() {
                 return Err(format!("Lean project '{name}' must declare a non-empty dir"));
+            }
+        }
+
+        if let Some(ref ui) = self.ui_uniformity {
+            if !ui.page_globs.is_empty() && ui.approved_templates.is_empty() {
+                return Err(
+                    "proofs.ui_uniformity.approved_templates must be non-empty when page_globs is set"
+                        .into(),
+                );
+            }
+        }
+
+        if let Some(ref dr) = self.data_relations {
+            let mut src_ids: HashSet<&str> = HashSet::new();
+            for s in &dr.sources {
+                let id = s.id.trim();
+                if id.is_empty() {
+                    return Err("proofs.data_relations.sources[].id must be non-empty".into());
+                }
+                if !src_ids.insert(id) {
+                    return Err(format!("Duplicate proofs.data_relations source id '{id}'"));
+                }
+            }
+            let mut route_paths: HashSet<&str> = HashSet::new();
+            for r in &dr.routes {
+                let rp = r.path.trim();
+                if rp.is_empty() {
+                    return Err("proofs.data_relations.routes[].path must be non-empty".into());
+                }
+                if !route_paths.insert(rp) {
+                    return Err(format!("Duplicate proofs.data_relations route path '{rp}'"));
+                }
+                if r.kind != "page" && r.kind != "api" {
+                    return Err(format!(
+                        "proofs.data_relations route '{rp}' kind must be 'page' or 'api', got '{}'",
+                        r.kind
+                    ));
+                }
+                for sid in &r.sources {
+                    if !src_ids.contains(sid.as_str()) {
+                        return Err(format!(
+                            "proofs.data_relations route '{rp}' references undeclared source '{sid}'"
+                        ));
+                    }
+                }
+            }
+            let mut pat_ids: HashSet<&str> = HashSet::new();
+            for hp in &dr.forbid_hardcoded_patterns {
+                let id = hp.id.trim();
+                if id.is_empty() || hp.pattern.trim().is_empty() {
+                    return Err(
+                        "proofs.data_relations.forbid_hardcoded_patterns require non-empty id and pattern"
+                            .into(),
+                    );
+                }
+                if !pat_ids.insert(id) {
+                    return Err(format!(
+                        "Duplicate proofs.data_relations hardcoded pattern id '{id}'"
+                    ));
+                }
             }
         }
 

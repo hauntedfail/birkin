@@ -6,6 +6,8 @@
 
 use crate::project_models::{LayerSpec, ProjectFinding, ProjectSpec};
 use crate::proof_models::{PolicyProofSpec, StateMachineSpec};
+use crate::prove_data::{emit_data_relations_lean, DataRelationsFacts};
+use crate::prove_ui::{emit_ui_uniformity_lean, UiUniformityFacts};
 use std::collections::{BTreeMap, BTreeSet};
 
 const LEAN_PRELUDE: &str = include_str!("prove_prelude.lean");
@@ -32,6 +34,8 @@ pub struct GeneratedObligation {
     pub forbidden_imports_proved: usize,
     pub state_machine_ids: Vec<String>,
     pub policy_ids: Vec<String>,
+    pub ui_uniformity_proved: bool,
+    pub data_relations_proved: bool,
 }
 
 /// Compute a strict topological rank witness where every declared dependency `d` of `r`
@@ -285,6 +289,8 @@ pub fn generate_lean_obligation(
     spec: &ProjectSpec,
     layer_edges: &[LayerEdgeFact],
     scoped_imports: &[ScopedImportFact],
+    ui_facts: Option<&UiUniformityFacts>,
+    data_facts: Option<&DataRelationsFacts>,
 ) -> Result<GeneratedObligation, Vec<ProjectFinding>> {
     let mut out = String::from(LEAN_PRELUDE);
     let mut theorems: Vec<String> = Vec::new();
@@ -414,6 +420,18 @@ pub fn generate_lean_obligation(
         policy_ids.push(pol.id.clone());
     }
 
+    let mut ui_uniformity_proved = false;
+    if let Some(uf) = ui_facts {
+        emit_ui_uniformity_lean(uf, &mut out, &mut theorems);
+        ui_uniformity_proved = true;
+    }
+
+    let mut data_relations_proved = false;
+    if let Some(df) = data_facts {
+        emit_data_relations_lean(df, &mut out, &mut theorems);
+        data_relations_proved = true;
+    }
+
     out.push('\n');
     for thm in &theorems {
         let short = thm.strip_prefix("BirkinProof.").unwrap_or(thm);
@@ -429,5 +447,7 @@ pub fn generate_lean_obligation(
         forbidden_imports_proved,
         state_machine_ids,
         policy_ids,
+        ui_uniformity_proved,
+        data_relations_proved,
     })
 }

@@ -11,7 +11,9 @@ use crate::prove_audit::{
     audit_axioms, parse_print_axioms, run_lean_process, summarize_lean_errors, verify_lean_project,
     ProcResult,
 };
+use crate::prove_data::extract_data_relations_facts;
 use crate::prove_lean::{generate_lean_obligation, LayerEdgeFact, ScopedImportFact};
+use crate::prove_ui::extract_ui_uniformity_facts;
 use crate::sensors::collect_target_files;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -38,6 +40,8 @@ pub struct ProveOutcome {
     pub forbidden_imports_proved: usize,
     pub state_machine_ids: Vec<String>,
     pub policy_ids: Vec<String>,
+    pub ui_uniformity_proved: bool,
+    pub data_relations_proved: bool,
     pub custom_projects: Vec<Value>,
     pub files_checked: Vec<String>,
     pub duration_ms: u128,
@@ -246,7 +250,9 @@ pub fn run_prove(
         && (!spec.architecture.layers.is_empty()
             || !spec.architecture.forbidden_imports.is_empty()))
         || !spec.proofs.state_machines.is_empty()
-        || !spec.proofs.policies.is_empty();
+        || !spec.proofs.policies.is_empty()
+        || spec.proofs.ui_uniformity.is_some()
+        || spec.proofs.data_relations.is_some();
     let has_custom = !skip_lean_projects && !spec.proofs.lean_projects.is_empty();
 
     if !has_generated && !has_custom {
@@ -259,7 +265,7 @@ pub fn run_prove(
                 file: None,
                 line: None,
                 message: "No proof obligations declared in .birkin/config.yaml.".into(),
-                remediation: "Declare architecture.layers, forbidden_imports, proofs.state_machines, proofs.policies, or proofs.lean_projects.".into(),
+                remediation: "Declare architecture.layers, forbidden_imports, proofs.state_machines, proofs.policies, proofs.ui_uniformity, proofs.data_relations, or proofs.lean_projects.".into(),
                 details: BTreeMap::new(),
             }],
             theorems_proved: Vec::new(),
@@ -271,6 +277,8 @@ pub fn run_prove(
             forbidden_imports_proved: 0,
             state_machine_ids: Vec::new(),
             policy_ids: Vec::new(),
+            ui_uniformity_proved: false,
+            data_relations_proved: false,
             custom_projects: Vec::new(),
             files_checked,
             duration_ms: t0.elapsed().as_millis(),
@@ -287,9 +295,28 @@ pub fn run_prove(
     let mut forbidden_imports_proved = 0usize;
     let mut state_machine_ids = Vec::new();
     let mut policy_ids = Vec::new();
+    let mut ui_uniformity_proved = false;
+    let mut data_relations_proved = false;
+
+    let ui_facts = spec.proofs.ui_uniformity.as_ref().map(|ui_spec| {
+        let (facts, ui_findings) = extract_ui_uniformity_facts(&resolved_root, spec, ui_spec);
+        findings.extend(ui_findings);
+        facts
+    });
+    let data_facts = spec.proofs.data_relations.as_ref().map(|dr_spec| {
+        let (facts, dr_findings) = extract_data_relations_facts(&resolved_root, spec, dr_spec);
+        findings.extend(dr_findings);
+        facts
+    });
 
     if has_generated {
-        match generate_lean_obligation(spec, &layer_edges, &scoped_imports) {
+        match generate_lean_obligation(
+            spec,
+            &layer_edges,
+            &scoped_imports,
+            ui_facts.as_ref(),
+            data_facts.as_ref(),
+        ) {
             Err(dag_findings) => {
                 findings.extend(dag_findings);
                 codes.push(EXIT_STATIC);
@@ -300,6 +327,8 @@ pub fn run_prove(
                 forbidden_imports_proved = ob.forbidden_imports_proved;
                 state_machine_ids = ob.state_machine_ids.clone();
                 policy_ids = ob.policy_ids.clone();
+                ui_uniformity_proved = ob.ui_uniformity_proved;
+                data_relations_proved = ob.data_relations_proved;
 
                 match write_obligation_file(&resolved_root, spec, emit_override, &ob.source) {
                     Err(io_finding) => {
@@ -426,6 +455,8 @@ pub fn run_prove(
         forbidden_imports_proved,
         state_machine_ids,
         policy_ids,
+        ui_uniformity_proved,
+        data_relations_proved,
         custom_projects,
         files_checked,
         duration_ms: t0.elapsed().as_millis(),

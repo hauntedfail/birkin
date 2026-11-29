@@ -355,23 +355,32 @@ pub fn extract_rust_imports(file_path: &Path, repo_root: &Path) -> Vec<ImportEdg
 }
 
 fn resolve_ts_import(specifier: &str, file_path: &Path, repo_root: &Path) -> Option<String> {
-    if !specifier.starts_with('.') {
-        return None;
+    let mut bases: Vec<PathBuf> = Vec::new();
+    if specifier.starts_with('.') {
+        bases.push(file_path.parent()?.join(specifier));
+    } else {
+        let rest = specifier
+            .strip_prefix("@/")
+            .or_else(|| specifier.strip_prefix("~/"))?;
+        bases.push(repo_root.join(rest));
+        bases.push(repo_root.join("src").join(rest));
     }
-    let parent = file_path.parent()?;
-    let joined = parent.join(specifier);
-    let mut candidates = vec![joined.clone()];
-    if let Some(ext) = joined.extension().and_then(|e| e.to_str()) {
-        if matches!(ext, "js" | "mjs" | "cjs") {
-            candidates.push(joined.with_extension("ts"));
-            candidates.push(joined.with_extension("tsx"));
+
+    let mut candidates = Vec::new();
+    for joined in bases {
+        candidates.push(joined.clone());
+        if let Some(ext) = joined.extension().and_then(|e| e.to_str()) {
+            if matches!(ext, "js" | "mjs" | "cjs") {
+                candidates.push(joined.with_extension("ts"));
+                candidates.push(joined.with_extension("tsx"));
+            }
         }
-    }
-    for ext in TS_EXTENSIONS {
-        candidates.push(PathBuf::from(format!("{}{ext}", joined.display())));
-    }
-    for ext in TS_EXTENSIONS {
-        candidates.push(joined.join(format!("index{ext}")));
+        for ext in TS_EXTENSIONS {
+            candidates.push(PathBuf::from(format!("{}{ext}", joined.display())));
+        }
+        for ext in TS_EXTENSIONS {
+            candidates.push(joined.join(format!("index{ext}")));
+        }
     }
     let resolved_root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
     for cand in candidates {
