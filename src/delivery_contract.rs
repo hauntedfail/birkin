@@ -7,7 +7,7 @@
 use crate::config_utils::load_policy;
 use crate::constants::default_hermes_home;
 use crate::lean_kernel::{invoke_kernel_raw, parse_verdict, KernelVerdict};
-use crate::ledger::verify_receipts_for_current_state;
+use crate::ledger::{verify_receipts_for_commit_sha, verify_receipts_for_current_state};
 use crate::models::RuntimePolicy;
 use crate::project_models::ProjectSpec;
 use serde::{Deserialize, Serialize};
@@ -47,46 +47,30 @@ pub struct DeliveryEvaluation {
 
 /// Evaluate delivery admission directly via the Lean 4 decision kernel.
 pub fn eval_delivery(req: &KernelDeliveryRequest) -> Result<KernelVerdict, String> {
-    let payload = json!({
-        "op": "delivery_admit",
-        "action": req.action,
-        "pr_required": req.pr_required,
-        "is_protected_branch": req.is_protected_branch,
-        "is_feature_branch": req.is_feature_branch,
-        "has_remote": req.has_remote,
-        "has_commits": req.has_commits,
-        "is_merge_commit": req.is_merge_commit,
-        "clean_tree": req.clean_tree,
-        "receipts_verified": req.receipts_verified,
-        "remote_head_matches": req.remote_head_matches,
-        "pr_exists": req.pr_exists,
-        "pr_head_matches": req.pr_head_matches,
-        "merged_via_pr": req.merged_via_pr,
-    });
+    let mut payload = serde_json::to_value(req).map_err(|e| e.to_string())?;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("op".into(), json!("delivery_admit"));
+    }
     let (bin, resp) = invoke_kernel_raw(&payload)?;
     parse_verdict(&bin, &resp)
 }
 
 pub fn load_effective_global_policy(policy_override: Option<&Path>) -> Result<RuntimePolicy, String> {
-    let path = match policy_override {
-        Some(p) => Some(p.to_path_buf()),
-        None => {
-            let candidate = env::var("BIRKIN_POLICY_PATH")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| default_hermes_home().join("birkin-policy.yaml"));
-            if candidate.is_file() {
-                Some(candidate)
-            } else {
-                None
-            }
-        }
-    };
-    match path {
-        Some(p) => load_policy(&p),
-        None => Ok(RuntimePolicy::default()),
+    if let Some(p) = policy_override {
+        return load_policy(p);
+    }
+    if let Some(env_path) = env::var("BIRKIN_POLICY_PATH")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        return load_policy(Path::new(&env_path));
+    }
+    let default_path = default_hermes_home().join("birkin-policy.yaml");
+    if default_path.is_file() {
+        load_policy(&default_path)
+    } else {
+        Ok(RuntimePolicy::default())
     }
 }
 
@@ -102,19 +86,11 @@ pub fn resolve_delivery_policy(
         || spec.workflow.contract_enabled("delivery");
     let pr_required = global_req || repo_req;
 
-    let mut protected: BTreeSet<String> = policy
-        .runtime_guards
-        .protected_branches
-        .iter()
+    let mut protected: BTreeSet<String> = policy.runtime_guards.protected_branches.iter()
+        .chain(spec.workflow.protected_branches.iter())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    for b in &spec.workflow.protected_branches {
-        let trimmed = b.trim();
-        if !trimmed.is_empty() {
-            protected.insert(trimmed.to_string());
-        }
-    }
     if protected.is_empty() {
         protected.insert("main".into());
         protected.insert("master".into());
@@ -123,15 +99,8 @@ pub fn resolve_delivery_policy(
 }
 
 fn run_git(repo_root: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .current_dir(repo_root)
-        .args(args)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let out = Command::new("git").current_dir(repo_root).args(args).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 pub fn current_git_branch(repo_root: &Path) -> Option<String> {
@@ -152,16 +121,9 @@ fn repo_head_sha(repo_root: &Path) -> Option<String> {
 }
 
 fn repo_is_merge_in_progress(repo_root: &Path) -> bool {
-    let Some(git_dir) = run_git(repo_root, &["rev-parse", "--git-dir"]) else {
-        return false;
-    };
+    let Some(git_dir) = run_git(repo_root, &["rev-parse", "--git-dir"]) else { return false };
     let dir = PathBuf::from(&git_dir);
-    let abs = if dir.is_absolute() {
-        dir
-    } else {
-        repo_root.join(dir)
-    };
-    abs.join("MERGE_HEAD").is_file()
+    (if dir.is_absolute() { dir } else { repo_root.join(dir) }).join("MERGE_HEAD").is_file()
 }
 
 fn repo_is_clean(repo_root: &Path) -> bool {
@@ -180,27 +142,88 @@ fn spec_has_declared_proofs(spec: &ProjectSpec) -> bool {
         || spec.proofs.data_relations.is_some()
 }
 
-fn check_receipts(repo_root: &Path, spec: &ProjectSpec, require_clean: bool) -> (bool, Vec<String>) {
+fn required_receipt_commands(spec: &ProjectSpec) -> Vec<String> {
     let mut reqs = vec!["check".to_string(), "verify".to_string()];
     if spec_has_declared_proofs(spec) {
         reqs.push("prove".to_string());
     }
-    let res = verify_receipts_for_current_state(repo_root, spec, &reqs, require_clean);
-    let ok = res["status"] == "PASS";
-    let missing = res["missing"]
+    reqs
+}
+
+fn extract_missing(res: &Value) -> Vec<String> {
+    res["missing"]
         .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-                .collect()
+        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
+        .unwrap_or_default()
+}
+
+fn check_receipts(repo_root: &Path, spec: &ProjectSpec, require_clean: bool) -> (bool, Vec<String>) {
+    let reqs = required_receipt_commands(spec);
+    let res = verify_receipts_for_current_state(repo_root, spec, &reqs, require_clean);
+    (res["status"] == "PASS", extract_missing(&res))
+}
+
+fn check_commit_receipts(repo_root: &Path, spec: &ProjectSpec, shas: &[String]) -> (bool, Vec<String>) {
+    let reqs = required_receipt_commands(spec);
+    let mut missing = BTreeSet::new();
+    let mut all_ok = !shas.is_empty();
+    for sha in shas {
+        let res = verify_receipts_for_commit_sha(repo_root, spec, &reqs, sha);
+        if res["status"] != "PASS" {
+            all_ok = false;
+            for m in extract_missing(&res) {
+                missing.insert(format!("{m}@{}", &sha[..sha.len().min(10)]));
+            }
+        }
+    }
+    (all_ok, missing.into_iter().collect())
+}
+
+fn resolve_branch_remote_and_ref(repo_root: &Path, branch: &str) -> (String, String) {
+    let remote = run_git(repo_root, &["config", "--get", &format!("branch.{branch}.pushRemote")])
+        .filter(|s| !s.is_empty())
+        .or_else(|| run_git(repo_root, &["config", "--get", "remote.pushDefault"]).filter(|s| !s.is_empty()))
+        .or_else(|| run_git(repo_root, &["config", "--get", &format!("branch.{branch}.remote")]).filter(|s| !s.is_empty()))
+        .or_else(|| {
+            let remotes: Vec<String> = run_git(repo_root, &["remote"])
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            if remotes.iter().any(|r| r == "origin") {
+                Some("origin".to_string())
+            } else {
+                remotes.into_iter().next()
+            }
         })
-        .unwrap_or_default();
-    (ok, missing)
+        .unwrap_or_else(|| "origin".to_string());
+    let remote_branch = run_git(repo_root, &["config", "--get", &format!("branch.{branch}.merge")])
+        .and_then(|s| s.strip_prefix("refs/heads/").map(ToOwned::to_owned))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| branch.to_string());
+    (remote, remote_branch)
+}
+
+fn parse_github_repo_slug(url: &str) -> Option<String> {
+    let trimmed = url.trim().trim_end_matches(".git");
+    let rest = trimmed
+        .strip_prefix("git@github.com:")
+        .or_else(|| trimmed.strip_prefix("https://github.com/"))
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("ssh://git@github.com/"))?;
+    let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 2 {
+        Some(format!("{}/{}", parts[0], parts[1]))
+    } else {
+        None
+    }
 }
 
 fn remote_branch_matches_head(repo_root: &Path, branch: &str, head_sha: &str) -> bool {
-    let ref_spec = format!("refs/heads/{branch}");
-    let Some(out) = run_git(repo_root, &["ls-remote", "origin", &ref_spec]) else {
+    let (remote, remote_branch) = resolve_branch_remote_and_ref(repo_root, branch);
+    let ref_spec = format!("refs/heads/{remote_branch}");
+    let Some(out) = run_git(repo_root, &["ls-remote", &remote, &ref_spec]) else {
         return false;
     };
     out.lines()
@@ -214,26 +237,32 @@ fn query_github_pr_status(
     head_sha: &str,
     is_protected: bool,
 ) -> (bool, bool, bool, Option<String>) {
+    let (remote, remote_branch) = resolve_branch_remote_and_ref(repo_root, branch);
+    let repo_slug = run_git(repo_root, &["remote", "get-url", &remote])
+        .and_then(|u| parse_github_repo_slug(&u));
+    let mut cmd = Command::new("gh");
+    cmd.current_dir(repo_root).args(["pr", "list"]);
+    if let Some(ref slug) = repo_slug {
+        cmd.args(["-R", slug]);
+    }
     if !is_protected {
-        let out = Command::new("gh")
-            .current_dir(repo_root)
+        let out = cmd
             .args([
-                "pr",
-                "list",
-                "--head",
-                branch,
-                "--state",
-                "all",
-                "--limit",
-                "10",
-                "--json",
+                "--head", &remote_branch, "--state", "all", "--limit", "20", "--json",
                 "number,state,headRefOid,url",
             ])
             .output();
         if let Ok(o) = out {
             if o.status.success() {
                 if let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&o.stdout) {
-                    if let Some(exact) = items
+                    let active_or_merged: Vec<&Value> = items
+                        .iter()
+                        .filter(|it| {
+                            let st = it.get("state").and_then(Value::as_str).unwrap_or("");
+                            st.eq_ignore_ascii_case("OPEN") || st.eq_ignore_ascii_case("MERGED")
+                        })
+                        .collect();
+                    if let Some(exact) = active_or_merged
                         .iter()
                         .find(|it| it.get("headRefOid").and_then(Value::as_str) == Some(head_sha))
                     {
@@ -241,7 +270,7 @@ fn query_github_pr_status(
                         let url = exact.get("url").and_then(Value::as_str).map(ToOwned::to_owned);
                         return (true, true, state.eq_ignore_ascii_case("MERGED"), url);
                     }
-                    if let Some(first) = items.first() {
+                    if let Some(first) = active_or_merged.first() {
                         let url = first.get("url").and_then(Value::as_str).map(ToOwned::to_owned);
                         return (true, false, false, url);
                     }
@@ -251,18 +280,9 @@ fn query_github_pr_status(
         return (false, false, false, None);
     }
 
-    let out = Command::new("gh")
-        .current_dir(repo_root)
+    let out = cmd
         .args([
-            "pr",
-            "list",
-            "--state",
-            "merged",
-            "--search",
-            head_sha,
-            "--limit",
-            "5",
-            "--json",
+            "--state", "merged", "--search", head_sha, "--limit", "5", "--json",
             "number,mergeCommit,headRefOid,url",
         ])
         .output();
@@ -270,10 +290,7 @@ fn query_github_pr_status(
         if o.status.success() {
             if let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&o.stdout) {
                 for it in &items {
-                    let merge_oid = it
-                        .get("mergeCommit")
-                        .and_then(|mc| mc.get("oid"))
-                        .and_then(Value::as_str);
+                    let merge_oid = it.get("mergeCommit").and_then(|mc| mc.get("oid")).and_then(Value::as_str);
                     let head_oid = it.get("headRefOid").and_then(Value::as_str);
                     if merge_oid == Some(head_sha) || head_oid == Some(head_sha) {
                         let url = it.get("url").and_then(Value::as_str).map(ToOwned::to_owned);
@@ -327,20 +344,21 @@ pub fn evaluate_delivery_commit(
     })
 }
 
+/// Parse `(local_sha, target_branch)` updates from Git `pre-push` stdin lines.
+pub fn parse_pre_push_updates(stdin_text: &str) -> Vec<(String, String)> {
+    stdin_text
+        .lines()
+        .filter_map(|line| {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            let branch = cols.get(2)?.strip_prefix("refs/heads/")?;
+            (!branch.is_empty()).then(|| (cols[1].to_string(), branch.to_string()))
+        })
+        .collect()
+}
+
 /// Parse pushed target branch names from Git `pre-push` stdin lines.
-/// Lines have format: `<local_ref> <local_sha> <remote_ref> <remote_sha>`.
 pub fn parse_pre_push_target_branches(stdin_text: &str) -> Vec<String> {
-    let mut targets = Vec::new();
-    for line in stdin_text.lines() {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() >= 3 {
-            let remote_ref = cols[2];
-            if let Some(branch) = remote_ref.strip_prefix("refs/heads/") {
-                targets.push(branch.to_string());
-            }
-        }
-    }
-    targets
+    parse_pre_push_updates(stdin_text).into_iter().map(|(_, b)| b).collect()
 }
 
 /// Evaluate Git push delivery admission (`action = "push"`).
@@ -348,6 +366,17 @@ pub fn evaluate_delivery_push(
     repo_root: &Path,
     spec: &ProjectSpec,
     target_branches: &[String],
+    policy_override: Option<&Path>,
+) -> Result<DeliveryEvaluation, String> {
+    evaluate_delivery_push_with_commits(repo_root, spec, target_branches, &[], policy_override)
+}
+
+/// Evaluate Git push delivery admission binding clean receipts to each pushed commit SHA.
+pub fn evaluate_delivery_push_with_commits(
+    repo_root: &Path,
+    spec: &ProjectSpec,
+    target_branches: &[String],
+    pushed_shas: &[String],
     policy_override: Option<&Path>,
 ) -> Result<DeliveryEvaluation, String> {
     let (pr_required, protected) = resolve_delivery_policy(spec, policy_override)?;
@@ -358,14 +387,15 @@ pub fn evaluate_delivery_push(
     } else {
         target_branches.to_vec()
     };
-    let protected_hit = effective_targets
-        .iter()
-        .find(|b| is_branch_protected(b, &protected))
-        .cloned();
+    let protected_hit = effective_targets.iter().find(|b| is_branch_protected(b, &protected)).cloned();
     let is_protected = protected_hit.is_some();
     let is_feature = !effective_targets.is_empty() && !is_protected;
-    let (receipts_ok, missing_receipts) = check_receipts(repo_root, spec, false);
-
+    let effective_shas: Vec<String> = if !pushed_shas.is_empty() {
+        pushed_shas.to_vec()
+    } else {
+        head.clone().into_iter().collect()
+    };
+    let (receipts_ok, missing_receipts) = check_commit_receipts(repo_root, spec, &effective_shas);
     let req = KernelDeliveryRequest {
         action: "push".into(),
         pr_required,
@@ -490,35 +520,54 @@ pub fn install_git_pre_push_hook(repo_root: &Path) -> Result<Value, String> {
     }
     std::fs::create_dir_all(&hooks).map_err(|e| format!("{}: {e}", hooks.display()))?;
     let managed = format!("#!/bin/sh\nset -eu\n{GIT_PRE_PUSH_MARKER}\n{invocation}\n");
-    let status = match std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&path)
-    {
-        Ok(mut file) => {
-            use std::io::Write;
-            file.write_all(managed.as_bytes())
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            "created"
+    let set_exec = |p: &Path| -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(p).map_err(|e| e.to_string())?.permissions();
+            perms.set_mode(perms.mode() | 0o111);
+            std::fs::set_permissions(p, perms).map_err(|e| e.to_string())?;
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let text = std::fs::read_to_string(&path).map_err(|_| manual.clone())?;
-            if text != managed && !text.contains(GIT_PRE_PUSH_MARKER) {
-                return Err(manual);
-            }
-            "already_installed"
-        }
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        #[cfg(not(unix))]
+        let _ = p;
+        Ok(())
     };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&path)
-            .map_err(|e| e.to_string())?
-            .permissions();
-        perms.set_mode(perms.mode() | 0o111);
-        std::fs::set_permissions(&path, perms).map_err(|e| e.to_string())?;
-    }
+    let is_intact = |t: &str| {
+        t == managed || (t.contains(GIT_PRE_PUSH_MARKER) && t.contains("hook pre-push") && t.contains("birkin"))
+    };
+    let status = if path.exists() {
+        let text = std::fs::read_to_string(&path).map_err(|_| manual.clone())?;
+        if !is_intact(&text) {
+            return Err(manual);
+        }
+        set_exec(&path)?;
+        "already_installed"
+    } else {
+        let tmp = hooks.join(format!(".pre-push.birkin.{}.tmp", std::process::id()));
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().create_new(true).write(true).open(&tmp)
+                .map_err(|e| format!("{}: {e}", tmp.display()))?;
+            if let Err(e) = f.write_all(managed.as_bytes()).and_then(|_| f.sync_all()) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("{}: {e}", path.display()));
+            }
+        }
+        set_exec(&tmp)?;
+        let res = std::fs::hard_link(&tmp, &path);
+        let _ = std::fs::remove_file(&tmp);
+        match res {
+            Ok(()) => "created",
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let text = std::fs::read_to_string(&path).map_err(|_| manual.clone())?;
+                if !is_intact(&text) {
+                    return Err(manual);
+                }
+                "already_installed"
+            }
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    };
     Ok(json!({"target": "git-pre-push", "path": path, "status": status}))
 }
 

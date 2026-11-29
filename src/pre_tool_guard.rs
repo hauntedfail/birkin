@@ -204,16 +204,61 @@ fn detect_protected_push_target(
                 }
             }
             if !saw_explicit_non_head_ref {
-                let mut g = Command::new("git");
-                if let Some(ref dir) = repo_dir {
-                    g.current_dir(dir);
-                }
-                if let Ok(out) = g.args(["symbolic-ref", "--short", "HEAD"]).output() {
-                    if out.status.success() {
-                        let br = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                        if !br.is_empty() && is_prot(&br) {
-                            return Some(br);
+                let run_git_out = |args: &[&str]| -> Option<String> {
+                    let mut g = Command::new("git");
+                    if let Some(ref dir) = repo_dir {
+                        g.current_dir(dir);
+                    }
+                    let out = g.args(args).output().ok()?;
+                    out.status
+                        .success()
+                        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                        .filter(|s| !s.is_empty())
+                };
+                let cur_branch = run_git_out(&["symbolic-ref", "--short", "HEAD"]);
+                let remote = pos_args
+                    .first()
+                    .map(|s| (*s).to_string())
+                    .or_else(|| {
+                        cur_branch.as_deref().and_then(|b| {
+                            run_git_out(&["config", "--get", &format!("branch.{b}.pushRemote")])
+                                .or_else(|| run_git_out(&["config", "--get", "remote.pushDefault"]))
+                                .or_else(|| run_git_out(&["config", "--get", &format!("branch.{b}.remote")]))
+                        })
+                    })
+                    .unwrap_or_else(|| "origin".to_string());
+                if let Some(cfg_push) = run_git_out(&["config", "--get-all", &format!("remote.{remote}.push")]) {
+                    for line in cfg_push.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                        let clean = line.trim_start_matches('+');
+                        let (src, dst) = match clean.split_once(':') {
+                            Some((s, d)) => (s.trim(), d.trim()),
+                            None => (clean, clean),
+                        };
+                        let src_matches = src == "HEAD"
+                            || src == "*"
+                            || src == "refs/heads/*"
+                            || cur_branch.as_deref().is_some_and(|b| {
+                                src == b || src == format!("refs/heads/{b}")
+                            });
+                        if src_matches && is_prot(dst) {
+                            return Some(dst.to_string());
                         }
+                    }
+                }
+                if let Some(ref br) = cur_branch {
+                    let push_default = run_git_out(&["config", "--get", "push.default"])
+                        .unwrap_or_else(|| "simple".to_string());
+                    if matches!(push_default.as_str(), "upstream" | "tracking") {
+                        if let Some(merge_ref) =
+                            run_git_out(&["config", "--get", &format!("branch.{br}.merge")])
+                        {
+                            if is_prot(&merge_ref) {
+                                return Some(merge_ref);
+                            }
+                        }
+                    }
+                    if is_prot(br) {
+                        return Some(br.clone());
                     }
                 }
             }

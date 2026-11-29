@@ -2,10 +2,7 @@
 
 use crate::config_utils::load_policy;
 use crate::constants::{default_hermes_home, EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
-use crate::delivery_contract::{
-    evaluate_delivery_complete, evaluate_delivery_push, parse_pre_push_target_branches,
-    resolve_delivery_policy,
-};
+use crate::delivery_contract::{evaluate_delivery_complete, resolve_delivery_policy};
 use crate::hooks::{
     extract_claude_edited_paths, read_claude_stdin_payload, run_post_edit_hook,
     run_pre_commit_hook,
@@ -328,13 +325,27 @@ pub fn handle_hook_pre_push(
         }
     };
     let mut targets = target_branches.to_vec();
+    let mut pushed_shas: Vec<String> = Vec::new();
     if targets.is_empty() && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         let mut buf = String::new();
         if std::io::stdin().read_to_string(&mut buf).is_ok() {
-            targets = parse_pre_push_target_branches(&buf);
+            for (sha, branch) in crate::delivery_contract::parse_pre_push_updates(&buf) {
+                if !branch.is_empty() {
+                    targets.push(branch);
+                }
+                if !sha.is_empty() && !sha.chars().all(|c| c == '0') {
+                    pushed_shas.push(sha);
+                }
+            }
         }
     }
-    let eval = match evaluate_delivery_push(&repo_root, &spec, &targets, policy_override) {
+    let eval = match crate::delivery_contract::evaluate_delivery_push_with_commits(
+        &repo_root,
+        &spec,
+        &targets,
+        &pushed_shas,
+        policy_override,
+    ) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("[birkin pre-push] ERROR: {e}");
@@ -427,7 +438,16 @@ pub fn handle_hook_pre_complete(
             );
             return EXIT_STATIC;
         }
-        if resolve_delivery_policy(&spec, None).map(|(req, _)| req).unwrap_or(false) {
+        let delivery_required = match resolve_delivery_policy(&spec, None) {
+            Ok((required, _)) => required,
+            Err(err) => {
+                eprintln!(
+                    "[birkin] Fail-closed: delivery policy resolution error: {err}\n{SELF_CONTAINED_HANDOFF_CONTRACT}"
+                );
+                return EXIT_STATIC;
+            }
+        };
+        if delivery_required {
             match evaluate_delivery_complete(&repo_root, &spec, None, true) {
                 Ok(eval) if !eval.verdict.admitted => {
                     let reasons = eval.verdict.reasons.join("; ");

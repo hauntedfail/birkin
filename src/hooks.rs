@@ -176,6 +176,14 @@ pub fn run_post_edit_hook(
 pub fn run_pre_commit_hook(repo_root: &Path) -> Result<(i32, Vec<ProjectFinding>, String), String> {
     let resolved = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
     if find_spec_file(&resolved).is_none() {
+        let delivery_findings = crate::delivery_contract::pre_commit_delivery_findings(
+            &resolved,
+            &crate::project_models::ProjectSpec::default(),
+        );
+        if delivery_findings.iter().any(|f| f.severity == "error") {
+            let fb = format_llm_feedback(&delivery_findings, 12);
+            return Ok((EXIT_STATIC, delivery_findings, fb));
+        }
         return Ok((EXIT_PASS, Vec::new(), String::new()));
     }
 
@@ -527,6 +535,8 @@ def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, fina
             if proc.returncode != 0:
                 msg = (proc.stderr or proc.stdout or "Missing Birkin verification receipts.").strip()
                 failures.append(f"{{root.name}}: {{msg}}")
+        except subprocess.TimeoutExpired:
+            failures.append(f"{{root.name}}: birkin hook pre-complete timed out after 25s (receipt/delivery verification incomplete).")
         except Exception:
             continue
     if not roots and draft.strip():

@@ -223,8 +223,19 @@ fn pre_tool_and_git_hooks_enforce_global_pr_workflow() {
     assert_eq!(out.status.code(), Some(EXIT_STATIC));
     assert!(String::from_utf8_lossy(&out.stderr).contains("DELIVERY_PROTECTED_PUSH"));
 
-    // On a feature branch with passing receipts, pre-push passes
+    // On a feature branch with passing clean receipts for exact pushed SHA, pre-push passes
     git(root, &["checkout", "-b", "feat/demo"]);
+    let head_sha = String::from_utf8(
+        Command::new("git")
+            .current_dir(root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
     let chk = Command::new(bin)
         .env("HERMES_HOME", hermes_home.path())
         .args(["check", &root.to_string_lossy(), "--run-verify"])
@@ -232,6 +243,26 @@ fn pre_tool_and_git_hooks_enforce_global_pr_workflow() {
         .unwrap();
     assert_eq!(chk.status.code(), Some(EXIT_PASS));
 
+    // Pushing an unverified commit SHA fails even though HEAD has passing receipts
+    let mut child_bad_sha = Command::new(bin)
+        .env("HERMES_HOME", hermes_home.path())
+        .args(["hook", "pre-push", &root.to_string_lossy()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child_bad_sha
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"refs/heads/feat/other deadbeefdeadbeefdeadbeefdeadbeefdeadbeef refs/heads/feat/other 0000000\n")
+        .unwrap();
+    let out_bad_sha = child_bad_sha.wait_with_output().unwrap();
+    assert_eq!(out_bad_sha.status.code(), Some(EXIT_STATIC));
+    assert!(String::from_utf8_lossy(&out_bad_sha.stderr).contains("DELIVERY_RECEIPTS_MISSING"));
+
+    // Pushing the exact verified commit SHA passes
     let mut child2 = Command::new(bin)
         .env("HERMES_HOME", hermes_home.path())
         .args(["hook", "pre-push", &root.to_string_lossy()])
@@ -244,7 +275,7 @@ fn pre_tool_and_git_hooks_enforce_global_pr_workflow() {
         .stdin
         .as_mut()
         .unwrap()
-        .write_all(b"refs/heads/feat/demo 1111111 refs/heads/feat/demo 0000000\n")
+        .write_all(format!("refs/heads/feat/demo {head_sha} refs/heads/feat/demo 0000000\n").as_bytes())
         .unwrap();
     let out2 = child2.wait_with_output().unwrap();
     assert_eq!(
@@ -253,6 +284,53 @@ fn pre_tool_and_git_hooks_enforce_global_pr_workflow() {
         "stderr={}",
         String::from_utf8_lossy(&out2.stderr)
     );
+
+    // Configured remote.origin.push mapping feature branch to main is blocked by pre-tool guard
+    git(root, &["config", "remote.origin.push", "refs/heads/feat/demo:refs/heads/main"]);
+    let d_cfg_push = evaluate_pre_tool_call_with_policy(
+        "terminal",
+        &json!({"command": "git push origin", "workdir": root.to_string_lossy()}),
+        None,
+        None,
+        &guards,
+        false,
+    );
+    assert!(d_cfg_push.is_blocked());
+    assert_eq!(d_cfg_push.rule.as_deref(), Some("PRETOOL_DIRECT_DEFAULT_BRANCH_PUSH"));
+
+    // Repo without .birkin/config.yaml still enforces global pre-commit delivery policy on main
+    let no_spec_tmp = TempDir::new().unwrap();
+    let no_spec = no_spec_tmp.path();
+    git(no_spec, &["init", "-b", "main"]);
+    git(no_spec, &["config", "user.name", "Test"]);
+    git(no_spec, &["config", "user.email", "test@example.com"]);
+    git(no_spec, &["config", "commit.gpgsign", "false"]);
+    git(no_spec, &["remote", "add", "origin", &remote_dir.path().to_string_lossy()]);
+    fs::write(no_spec.join("init.txt"), "init\n").unwrap();
+    git(no_spec, &["add", "init.txt"]);
+    git(no_spec, &["commit", "-m", "initial"]);
+    fs::write(no_spec.join("a.txt"), "hello\n").unwrap();
+    git(no_spec, &["add", "a.txt"]);
+    let pc_out = Command::new(bin)
+        .env("HERMES_HOME", hermes_home.path())
+        .args(["hook", "pre-commit", &no_spec.to_string_lossy()])
+        .output()
+        .unwrap();
+    assert_eq!(pc_out.status.code(), Some(EXIT_STATIC));
+    assert!(String::from_utf8_lossy(&pc_out.stderr).contains("DELIVERY_PROTECTED_COMMIT"));
+
+    // Marker-only broken pre-push hook is refused by installer
+    let broken_hook = no_spec.join(".git/hooks/pre-push");
+    fs::write(&broken_hook, "#!/bin/sh\n# birkin-managed-pre-push\n").unwrap();
+    assert!(birkin::delivery_contract::install_git_pre_push_hook(no_spec).is_err());
+
+    // Explicit missing BIRKIN_POLICY_PATH fails closed (non-zero)
+    let missing_pol = Command::new(bin)
+        .env("BIRKIN_POLICY_PATH", root.join("does-not-exist.yaml"))
+        .args(["delivery", "verify", "--repo", &root.to_string_lossy(), "--action", "commit", "--no-receipt"])
+        .output()
+        .unwrap();
+    assert_ne!(missing_pol.status.code(), Some(EXIT_PASS));
 }
 
 #[test]
@@ -319,12 +397,77 @@ fn lean_kernel_and_sensor_enforce_self_hosted_en_ja_fonts() {
         "expected UI_SELF_HOSTED_JAPANESE_FONT_MISSING, got {findings:?}"
     );
 
-    // Fix: self-host EN + JA fonts, remove CDN, restrict palt to headings
+    // Adjacent heading rule must NOT mask body palt violation, and package.json-only JP font must NOT pass without CSS import
     fs::write(
         root.join("package.json"),
         r#"{"name":"web-font-demo","dependencies":{"next":"16.0.0","react":"19.0.0","@fontsource-variable/inter":"^5.3.0","@fontsource/ibm-plex-sans-jp":"^5.3.1"}}"#,
     )
     .unwrap();
+    fs::write(
+        root.join("app/globals.css"),
+        "@import \"@fontsource-variable/inter\";\nh1 { color: red; }\nbody {\n  font-feature-settings: \"palt\" 1;\n}\n",
+    )
+    .unwrap();
+    let masked = audit_web_ui_typography(
+        root,
+        &spec,
+        true,
+        &["latin".into(), "japanese".into()],
+    );
+    assert!(
+        masked.iter().any(|f| f.rule == "UI_BODY_PALT_FORBIDDEN"),
+        "adjacent h1 must not suppress body palt: {masked:?}"
+    );
+    assert!(
+        masked
+            .iter()
+            .any(|f| f.rule == "UI_SELF_HOSTED_JAPANESE_FONT_MISSING"),
+        "package.json JP font without CSS import must fail: {masked:?}"
+    );
+
+    // Broken @font-face referencing missing local asset must NOT count as loaded
+    fs::write(
+        root.join("app/globals.css"),
+        "@font-face { font-family: 'CustomLatin'; src: url('/fonts/missing.woff2') format('woff2'); }\n@font-face { font-family: 'CustomJP'; src: url('/fonts/missing-jp.woff2') format('woff2'); }\n",
+    )
+    .unwrap();
+    let broken_local = audit_web_ui_typography(
+        root,
+        &spec,
+        true,
+        &["latin".into(), "japanese".into()],
+    );
+    assert!(
+        broken_local
+            .iter()
+            .any(|f| f.rule == "UI_SELF_HOSTED_LATIN_FONT_MISSING"),
+        "missing local woff2 must not satisfy Latin font: {broken_local:?}"
+    );
+    assert!(
+        broken_local
+            .iter()
+            .any(|f| f.rule == "UI_SELF_HOSTED_JAPANESE_FONT_MISSING"),
+        "missing local JP woff2 must not satisfy JP font: {broken_local:?}"
+    );
+
+    // Existing local @font-face assets pass
+    fs::create_dir_all(root.join("public/fonts")).unwrap();
+    fs::write(root.join("public/fonts/ui.woff2"), b"wOF2").unwrap();
+    fs::write(root.join("public/fonts/ui-jp.woff2"), b"wOF2").unwrap();
+    fs::write(
+        root.join("app/globals.css"),
+        "@font-face { font-family: 'CustomLatin'; src: url('/fonts/ui.woff2') format('woff2'); }\n@font-face { font-family: 'CustomJP'; src: url('/fonts/ui-jp.woff2') format('woff2'); }\n",
+    )
+    .unwrap();
+    let valid_local = audit_web_ui_typography(
+        root,
+        &spec,
+        true,
+        &["latin".into(), "japanese".into()],
+    );
+    assert!(valid_local.is_empty(), "valid local @font-face should pass: {valid_local:?}");
+
+    // Fix: self-host EN + JA @fontsource fonts, remove CDN, restrict palt to headings
     fs::write(
         root.join("app/globals.css"),
         "@import \"@fontsource-variable/inter\";\n@import \"@fontsource/ibm-plex-sans-jp/400.css\";\n@import \"@fontsource/ibm-plex-sans-jp/500.css\";\n@import \"@fontsource/ibm-plex-sans-jp/700.css\";\nh1, h2, h3 {\n  font-feature-settings: \"palt\" 1;\n}\n",
