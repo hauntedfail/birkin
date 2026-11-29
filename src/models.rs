@@ -185,7 +185,15 @@ impl Default for SkillsInvariantsPolicy {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+fn default_protected_branches() -> Vec<String> {
+    vec!["main".to_string(), "master".to_string()]
+}
+
+fn default_font_scripts() -> Vec<String> {
+    vec!["latin".to_string(), "japanese".to_string()]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeGuardsPolicy {
     #[serde(default)]
@@ -196,6 +204,32 @@ pub struct RuntimeGuardsPolicy {
     pub forbid_approvals_deny_patterns: Vec<String>,
     #[serde(default)]
     pub forbid_public_surface_tokens: Vec<String>,
+    #[serde(default)]
+    pub require_pr_workflow: bool,
+    #[serde(default = "default_protected_branches")]
+    pub protected_branches: Vec<String>,
+    #[serde(default)]
+    pub require_git_pre_push_hook: bool,
+    #[serde(default)]
+    pub require_self_hosted_fonts: bool,
+    #[serde(default = "default_font_scripts")]
+    pub required_font_scripts: Vec<String>,
+}
+
+impl Default for RuntimeGuardsPolicy {
+    fn default() -> Self {
+        Self {
+            require_birkin_plugin_enabled: false,
+            require_verify_on_stop: false,
+            forbid_approvals_deny_patterns: Vec::new(),
+            forbid_public_surface_tokens: Vec::new(),
+            require_pr_workflow: false,
+            protected_branches: default_protected_branches(),
+            require_git_pre_push_hook: false,
+            require_self_hosted_fonts: false,
+            required_font_scripts: default_font_scripts(),
+        }
+    }
 }
 
 fn default_visual_entity_route_keywords() -> Vec<String> {

@@ -329,6 +329,9 @@ pub fn audit_gate_integrity(
             has_design_doc,
             has_ui_verify,
         ));
+        findings.extend(crate::typography_audit::audit_global_web_ui_typography(
+            repo_root, spec,
+        ));
     }
 
     findings.extend(audit_global_public_surface_policy(repo_root, spec));
@@ -403,6 +406,34 @@ pub fn check_runtime_guards(
                     });
                 }
             }
+        }
+    }
+    if guards.require_git_pre_push_hook {
+        let hooks_dir = std::process::Command::new("git")
+            .args(["config", "--global", "--get", "core.hooksPath"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty());
+        let wired = hooks_dir
+            .as_deref()
+            .map(|dir| {
+                let p = Path::new(dir).join("pre-push");
+                fs::read_to_string(p)
+                    .map(|txt| txt.contains("# birkin-managed-pre-push") || txt.contains("birkin hook pre-push"))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        if !wired {
+            findings.push(Finding {
+                rule: "POLICY_GIT_PRE_PUSH_MISSING".into(),
+                severity: "error".into(),
+                layer: "policy".into(),
+                message: "Global Git pre-push hook does not invoke `birkin hook pre-push` while runtime_guards.require_git_pre_push_hook=true.".into(),
+                remediation: "Wire `birkin hook pre-push` into your global Git core.hooksPath/pre-push (marked with `# birkin-managed-pre-push`) or run `birkin install-hooks --target git`.".into(),
+                details: BTreeMap::new(),
+            });
         }
     }
     findings

@@ -324,7 +324,7 @@ fn exchange_line(session: &mut KernelSession, encoded: &str) -> Result<String, S
     Ok(line.trim().to_string())
 }
 
-fn invoke_kernel_raw(payload: &Value) -> Result<(PathBuf, Value), String> {
+pub(crate) fn invoke_kernel_raw(payload: &Value) -> Result<(PathBuf, Value), String> {
     let bin = resolve_kernel_bin()?;
     let encoded = serde_json::to_string(payload)
         .map_err(|e| format!("Failed encoding kernel request JSON: {e}"))?;
@@ -401,7 +401,7 @@ fn parse_bool_array(val: &Value, key: &str) -> Result<Vec<bool>, String> {
         .collect()
 }
 
-fn parse_verdict(bin: &Path, resp: &Value) -> Result<KernelVerdict, String> {
+pub(crate) fn parse_verdict(bin: &Path, resp: &Value) -> Result<KernelVerdict, String> {
     let admitted = resp
         .get("admitted")
         .and_then(Value::as_bool)

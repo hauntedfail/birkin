@@ -13,6 +13,8 @@ import BirkinSpec.AuthorityContract
 import BirkinSpec.StageAdmission
 import BirkinSpec.ReviewClosure
 import BirkinSpec.OpsAdmission
+import BirkinSpec.DeliveryWorkflow
+import BirkinSpec.TypographyContract
 
 namespace BirkinSpec
 
@@ -306,6 +308,103 @@ theorem evalCutover_admitted_eq (ev : CutoverEvidence) :
 theorem evalCutover_rejected_nonempty {ev : CutoverEvidence} (h : cutoverAdmitted ev = false) :
     (evalCutover ev).reasons ≠ [] := by
   unfold evalCutover
+  rw [h]
+  exact finalizeVerdict_rejected_nonempty _ _
+
+/-! ## 7. Global Delivery Workflow Diagnostics -/
+
+def evalDelivery (action : DeliveryAction) (ev : DeliveryEvidence) : Verdict :=
+  let ok := deliveryAdmitted action ev
+  let reasons :=
+    match action with
+    | .commit =>
+      if !ev.prRequired || !ev.hasRemote || !ev.hasCommits || ev.isMergeCommit then []
+      else
+        (if ev.isProtectedBranch then
+          ["[DELIVERY_PROTECTED_COMMIT] Direct commits to a protected default branch are forbidden; create a feature branch first (`git checkout -b <type>/<topic>`)."]
+         else [])
+        ++ (if !ev.isFeatureBranch then
+          ["[DELIVERY_NOT_FEATURE_BRANCH] Committing requires a named feature branch (not a protected branch or detached HEAD)."]
+         else [])
+    | .push =>
+      (if !ev.receiptsVerified then
+        ["[DELIVERY_RECEIPTS_MISSING] Missing passing revision-pinned Birkin verification receipts for the pushed commit."]
+       else [])
+      ++ (if ev.prRequired && ev.isProtectedBranch then
+        ["[DELIVERY_PROTECTED_PUSH] Direct push to a protected default branch is forbidden; push a feature branch and open a Pull Request."]
+       else [])
+      ++ (if ev.prRequired && !ev.isFeatureBranch then
+        ["[DELIVERY_NOT_FEATURE_BRANCH] Pushing requires a non-protected feature branch when PR workflow is required."]
+       else [])
+    | .complete =>
+      (if !ev.cleanTree then
+        ["[DELIVERY_DIRTY_TREE] Working tree has uncommitted changes; commit and push on a feature branch before completing."]
+       else [])
+      ++ (if !ev.receiptsVerified then
+        ["[DELIVERY_RECEIPTS_MISSING] Missing passing revision-pinned Birkin receipts for current HEAD."]
+       else [])
+      ++ (if ev.prRequired && ev.hasRemote && !ev.mergedViaPr then
+        (if ev.isProtectedBranch then
+          ["[DELIVERY_PROTECTED_UNMERGED] HEAD is on a protected branch with no verified merged PR; move work to a feature branch and open a PR."]
+         else [])
+        ++ (if !ev.isFeatureBranch then
+          ["[DELIVERY_NOT_FEATURE_BRANCH] Completion requires a feature branch (or PR-merged HEAD) when PR workflow is required."]
+         else [])
+        ++ (if !ev.remoteHeadMatches then
+          ["[DELIVERY_REMOTE_HEAD_MISMATCH] Feature branch HEAD is not pushed to remote."]
+         else [])
+        ++ (if !ev.prExists then
+          ["[DELIVERY_PR_MISSING] No Pull Request exists for the pushed feature branch; create one with `gh pr create`."]
+         else [])
+        ++ (if ev.prExists && !ev.prHeadMatches then
+          ["[DELIVERY_PR_HEAD_MISMATCH] Pull Request head SHA does not match current local HEAD; push latest commits to the PR branch."]
+         else [])
+       else [])
+  finalizeVerdict ok reasons "Delivery failed BirkinSpec.deliveryAdmitted"
+
+theorem evalDelivery_admitted_eq (action : DeliveryAction) (ev : DeliveryEvidence) :
+    (evalDelivery action ev).admitted = deliveryAdmitted action ev :=
+  finalizeVerdict_admitted _ _ _
+
+theorem evalDelivery_rejected_nonempty {action : DeliveryAction} {ev : DeliveryEvidence}
+    (h : deliveryAdmitted action ev = false) :
+    (evalDelivery action ev).reasons ≠ [] := by
+  unfold evalDelivery
+  rw [h]
+  exact finalizeVerdict_rejected_nonempty _ _
+
+/-! ## 8. Global Self-Hosted Multilingual Typography Diagnostics -/
+
+def evalTypography (ev : TypographyEvidence) : Verdict :=
+  let ok := typographyAdmitted ev
+  let reasons :=
+    if !ev.isWebUiRepo then []
+    else
+      (if ev.externalFontCdnCount > 0 then
+        [s!"[UI_EXTERNAL_FONT_CDN] Found {ev.externalFontCdnCount} external font CDN reference(s); self-host fonts via @fontsource* or local @font-face instead of external CDNs."]
+       else [])
+      ++ (if ev.bodyPaltCount > 0 then
+        [s!"[UI_BODY_PALT_FORBIDDEN] Found {ev.bodyPaltCount} body-level 'palt' font-feature-settings rule(s); restrict 'palt' to headings (h1-h3) so Japanese punctuation rhythm stays intact."]
+       else [])
+      ++ (if ev.requireSelfHosted && !ev.hasFontImportInEntry then
+        ["[UI_FONT_IMPORT_MISSING] Web/UI repository declares no self-hosted font imports (@fontsource*, @font-face, or next/font/local) in CSS/TS entrypoints."]
+       else [])
+      ++ (if ev.requireSelfHosted && ev.requireLatinFont && !ev.hasSelfHostedLatin then
+        ["[UI_SELF_HOSTED_LATIN_FONT_MISSING] Web/UI repository must self-host a Latin UI sans font (e.g. @fontsource-variable/inter, @fontsource-variable/ibm-plex-sans, or local @font-face)."]
+       else [])
+      ++ (if ev.requireSelfHosted && ev.requireJapaneseFont && !ev.hasSelfHostedJapanese then
+        ["[UI_SELF_HOSTED_JAPANESE_FONT_MISSING] Web/UI repository must self-host a Japanese font (e.g. @fontsource/ibm-plex-sans-jp or @fontsource/biz-udpgothic) instead of relying on OS fallbacks."]
+       else [])
+  finalizeVerdict ok reasons "Typography failed BirkinSpec.typographyAdmitted"
+
+theorem evalTypography_admitted_eq (ev : TypographyEvidence) :
+    (evalTypography ev).admitted = typographyAdmitted ev :=
+  finalizeVerdict_admitted _ _ _
+
+theorem evalTypography_rejected_nonempty {ev : TypographyEvidence}
+    (h : typographyAdmitted ev = false) :
+    (evalTypography ev).reasons ≠ [] := by
+  unfold evalTypography
   rw [h]
   exact finalizeVerdict_rejected_nonempty _ _
 

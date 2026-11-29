@@ -2,13 +2,17 @@
 
 use crate::config_utils::load_policy;
 use crate::constants::{default_hermes_home, EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
+use crate::delivery_contract::{
+    evaluate_delivery_complete, evaluate_delivery_push, parse_pre_push_target_branches,
+    resolve_delivery_policy,
+};
 use crate::hooks::{
     extract_claude_edited_paths, read_claude_stdin_payload, run_post_edit_hook,
     run_pre_commit_hook,
 };
-use crate::ledger::verify_receipts_for_current_state;
+use crate::ledger::{append_receipt, verify_receipts_for_current_state};
 use crate::models::RuntimePolicy;
-use crate::pre_tool_guard::evaluate_pre_tool_call;
+use crate::pre_tool_guard::evaluate_pre_tool_call_with_policy;
 use crate::project_init::detect_project_spec;
 use crate::project_models::{find_repo_root, find_spec_file, load_project_spec, ProjectSpec};
 use clap::Subcommand;
@@ -52,6 +56,15 @@ pub enum HookAction {
     PreCommit {
         #[arg(default_value = ".")]
         path: PathBuf,
+    },
+    #[command(name = "pre-push")]
+    PrePush {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        #[arg(long = "target-branch")]
+        target_branches: Vec<String>,
+        #[arg(long)]
+        policy: Option<PathBuf>,
     },
     #[command(name = "pre-complete")]
     PreComplete {
@@ -210,12 +223,13 @@ pub fn handle_hook_pre_tool(
         None => RuntimePolicy::default(),
     };
 
-    let decision = evaluate_pre_tool_call(
+    let decision = evaluate_pre_tool_call_with_policy(
         tool,
         &parsed,
         session_id,
         state_dir,
-        &resolved_policy.runtime_guards.forbid_public_surface_tokens,
+        &resolved_policy.runtime_guards,
+        cfg!(target_os = "macos"),
     );
     if decision.is_blocked() {
         println!(
@@ -300,6 +314,71 @@ pub fn handle_hook_pre_commit(path: &Path) -> i32 {
     }
 }
 
+pub fn handle_hook_pre_push(
+    path: &Path,
+    target_branches: &[String],
+    policy_override: Option<&Path>,
+) -> i32 {
+    let t0 = std::time::Instant::now();
+    let (repo_root, spec) = match load_or_detect_spec(path) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("ERROR: {e}");
+            return EXIT_TOOL_ERROR;
+        }
+    };
+    let mut targets = target_branches.to_vec();
+    if targets.is_empty() && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        let mut buf = String::new();
+        if std::io::stdin().read_to_string(&mut buf).is_ok() {
+            targets = parse_pre_push_target_branches(&buf);
+        }
+    }
+    let eval = match evaluate_delivery_push(&repo_root, &spec, &targets, policy_override) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("[birkin pre-push] ERROR: {e}");
+            return EXIT_TOOL_ERROR;
+        }
+    };
+    let exit_code = if eval.verdict.admitted {
+        EXIT_PASS
+    } else {
+        EXIT_STATIC
+    };
+    if spec.telemetry.enabled {
+        let mut meta = serde_json::Map::new();
+        meta.insert("action".into(), json!("push"));
+        meta.insert("target_branch".into(), json!(eval.target_branch));
+        meta.insert("admitted".into(), json!(eval.verdict.admitted));
+        let _ = append_receipt(
+            &repo_root,
+            &spec,
+            "hook:pre-push",
+            "git-hook",
+            if eval.verdict.admitted { "PASS" } else { "FAIL" },
+            exit_code,
+            t0.elapsed().as_millis(),
+            &[],
+            &[],
+            meta,
+        );
+    }
+    if !eval.verdict.admitted {
+        eprintln!("[birkin pre-push] Push blocked by Lean delivery contract:");
+        for r in &eval.verdict.reasons {
+            eprintln!("  - {r}");
+        }
+        if !eval.missing_receipts.is_empty() {
+            eprintln!(
+                "  Missing receipts for current revision: {:?}",
+                eval.missing_receipts
+            );
+        }
+    }
+    exit_code
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn handle_hook_pre_complete(
     path: &Path,
@@ -348,6 +427,24 @@ pub fn handle_hook_pre_complete(
             );
             return EXIT_STATIC;
         }
+        if resolve_delivery_policy(&spec, None).map(|(req, _)| req).unwrap_or(false) {
+            match evaluate_delivery_complete(&repo_root, &spec, None, true) {
+                Ok(eval) if !eval.verdict.admitted => {
+                    let reasons = eval.verdict.reasons.join("; ");
+                    eprintln!(
+                        "[birkin] Delivery workflow gate blocked completion: {reasons}\nCreate a feature branch, commit signed verified changes, push the branch, and open a Pull Request (`gh pr create`).\n{SELF_CONTAINED_HANDOFF_CONTRACT}"
+                    );
+                    return EXIT_STATIC;
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[birkin] Fail-closed: delivery workflow kernel error: {err}\n{SELF_CONTAINED_HANDOFF_CONTRACT}"
+                    );
+                    return EXIT_STATIC;
+                }
+                _ => {}
+            }
+        }
     }
 
     if let Some(ref draft) = draft_response {
@@ -393,6 +490,11 @@ pub fn dispatch_hook(action: HookAction) -> i32 {
             &surface,
         ),
         HookAction::PreCommit { path } => handle_hook_pre_commit(&path),
+        HookAction::PrePush {
+            path,
+            target_branches,
+            policy,
+        } => handle_hook_pre_push(&path, &target_branches, policy.as_deref()),
         HookAction::PreComplete {
             path,
             require,

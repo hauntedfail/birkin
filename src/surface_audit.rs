@@ -85,7 +85,7 @@ fn is_frontend_source_file(rel: &str) -> bool {
     !low.ends_with(".d.ts") && FRONTEND_SOURCE_EXTENSIONS.iter().any(|ext| low.ends_with(ext))
 }
 
-fn walk_repo_files(repo_root: &Path, excludes: &[String]) -> Vec<(PathBuf, String)> {
+pub(crate) fn walk_repo_files(repo_root: &Path, excludes: &[String]) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     let walker = WalkDir::new(repo_root).sort_by_file_name().into_iter().filter_entry(|entry| {
         if entry.depth() == 0 {

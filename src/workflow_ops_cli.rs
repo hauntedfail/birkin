@@ -1,6 +1,9 @@
 //! Operational blocker-escalation and live cutover CLI handlers.
 
 use crate::constants::{EXIT_PASS, EXIT_STATIC};
+use crate::delivery_contract::{
+    evaluate_delivery_commit, evaluate_delivery_complete, evaluate_delivery_push,
+};
 use crate::lean_certify::{attach_attestation, CertificationOutcome};
 use crate::ops_contract::{
     certify_blocker, certify_cutover, verify_blocker_admission, verify_cutover_admission,
@@ -33,6 +36,27 @@ pub enum CutoverAction {
     Verify {
         /// Path to cutover.json evidence document
         evidence: PathBuf,
+        #[command(flatten)]
+        common: WorkflowRepoArgs,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DeliveryAction {
+    /// Verify Git branch, receipt, push, and Pull Request delivery admission via Lean 4 kernel
+    Verify {
+        /// Delivery action stage: commit, push, or complete
+        #[arg(long, default_value = "complete")]
+        action: String,
+        /// Optional pushed target branch names (for action=push)
+        #[arg(long = "target-branch")]
+        target_branches: Vec<String>,
+        /// Optional explicit birkin-policy.yaml path
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Skip live remote/GitHub PR lookups (offline check only)
+        #[arg(long)]
+        offline: bool,
         #[command(flatten)]
         common: WorkflowRepoArgs,
     },
@@ -232,6 +256,100 @@ pub fn handle_cutover_verify(evidence_path: &Path, common: &WorkflowRepoArgs) ->
         if admitted { "PASS" } else { "FAIL" },
         verdict.reasons.len(),
     )];
+    lines.extend(format_findings(&findings));
+    emit_output(&report, common.as_json, &lines.join("\n"));
+    exit_code
+}
+
+pub fn handle_delivery_verify(
+    action: &str,
+    target_branches: &[String],
+    policy: Option<&Path>,
+    offline: bool,
+    common: &WorkflowRepoArgs,
+) -> i32 {
+    let t0 = Instant::now();
+    let (repo_root, spec, _) = match load_workflow_repo(&common.repo, common.spec.as_deref()) {
+        Ok(v) => v,
+        Err(e) => return emit_tool_error("delivery-verify", &e, common.as_json),
+    };
+    let eval = match action.trim() {
+        "commit" => evaluate_delivery_commit(&repo_root, &spec, policy),
+        "push" => evaluate_delivery_push(&repo_root, &spec, target_branches, policy),
+        "complete" => evaluate_delivery_complete(&repo_root, &spec, policy, !offline),
+        other => {
+            return emit_tool_error(
+                "delivery-verify",
+                &format!("Invalid delivery action '{other}' (expected commit, push, or complete)"),
+                common.as_json,
+            )
+        }
+    };
+    let eval = match eval {
+        Ok(e) => e,
+        Err(e) => return emit_tool_error("delivery-verify", &e, common.as_json),
+    };
+    let admitted = eval.verdict.admitted;
+    let mut findings = Vec::new();
+    for reason in &eval.verdict.reasons {
+        findings.push(workflow_finding(
+            "WORKFLOW_DELIVERY_REJECTED",
+            None,
+            reason.clone(),
+            "Work on a non-protected feature branch, record passing Birkin receipts for HEAD, push the branch, and open a Pull Request (`gh pr create`).",
+        ));
+    }
+    let exit_code = if admitted { EXIT_PASS } else { EXIT_STATIC };
+    let dur_ms = t0.elapsed().as_millis();
+    let mut meta = Map::new();
+    meta.insert("action".into(), json!(action));
+    meta.insert("branch".into(), json!(eval.current_branch));
+    meta.insert("target_branch".into(), json!(eval.target_branch));
+    meta.insert("pr_url".into(), json!(eval.pr_url));
+    meta.insert("admitted".into(), json!(admitted));
+    let mut report = json!({
+        "command": "delivery-verify",
+        "project": spec.project.name,
+        "repo": repo_root.to_string_lossy(),
+        "action": action,
+        "status": if admitted { "PASS" } else { "FAIL" },
+        "exit_code": exit_code,
+        "duration_ms": dur_ms as u64,
+        "admitted": admitted,
+        "branch": eval.current_branch,
+        "target_branch": eval.target_branch,
+        "head_sha": eval.head_sha,
+        "pr_url": eval.pr_url,
+        "missing_receipts": eval.missing_receipts,
+        "reasons": eval.verdict.reasons,
+        "kernel_request": eval.request,
+        "findings": findings,
+    });
+    let (receipt_sha, receipt_error) = record_workflow_receipt(
+        &repo_root,
+        &spec,
+        &format!("delivery:{action}"),
+        &common.surface,
+        common.no_receipt,
+        exit_code,
+        dur_ms,
+        &findings,
+        &[],
+        meta,
+    );
+    report["receipt_sha256"] = json!(receipt_sha);
+    report["receipt_error"] = json!(receipt_error);
+    let mut lines = vec![format!(
+        "birkin delivery verify ({}): action={} branch={} status={} reasons={} ({dur_ms}ms)",
+        spec.project.name,
+        action,
+        eval.current_branch.as_deref().unwrap_or("<detached>"),
+        if admitted { "PASS" } else { "FAIL" },
+        eval.verdict.reasons.len(),
+    )];
+    if let Some(ref url) = eval.pr_url {
+        lines.push(format!("  PR: {url}"));
+    }
     lines.extend(format_findings(&findings));
     emit_output(&report, common.as_json, &lines.join("\n"));
     exit_code

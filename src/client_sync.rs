@@ -158,6 +158,20 @@ fn render_git_adapter() -> AdapterSpec {
     make_adapter(SyncTarget::Git, "git-hooks/pre-commit", true, tmpl_sha, content)
 }
 
+fn render_git_pre_push_adapter() -> AdapterSpec {
+    let body = concat!(
+        "set -eu\n\nif [ \"${BIRKIN_SKIP_HOOK:-0}\" = \"1\" ]; then\n  exit 0\nfi\n\n",
+        "if ! command -v birkin >/dev/null 2>&1; then\n",
+        "  echo \"[birkin] ERROR: birkin binary not found in PATH; install birkin or set BIRKIN_SKIP_HOOK=1 to bypass.\" >&2\n",
+        "  exit 1\nfi\n\n",
+        "repo_root=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"\n",
+        "exec birkin hook pre-push \"$repo_root\"\n",
+    );
+    let tmpl_sha = template_hash(body);
+    let content = format!("#!/bin/sh\n{}\n# birkin-managed-pre-push\n{body}", stamp_comment(SyncTarget::Git, &tmpl_sha));
+    make_adapter(SyncTarget::Git, "git-hooks/pre-push", true, tmpl_sha, content)
+}
+
 fn render_claude_adapter() -> AdapterSpec {
     let hooks_body = json!({
         "PostToolUse": [{
@@ -225,7 +239,10 @@ pub fn render_adapters(targets: &[SyncTarget]) -> Vec<AdapterSpec> {
     let mut out = Vec::new();
     for target in targets {
         match target {
-            SyncTarget::Git => out.push(render_git_adapter()),
+            SyncTarget::Git => {
+                out.push(render_git_adapter());
+                out.push(render_git_pre_push_adapter());
+            }
             SyncTarget::Claude => out.push(render_claude_adapter()),
             SyncTarget::Hermes => out.extend(render_hermes_adapters()),
             SyncTarget::Skills => out.extend(render_skill_adapters()),
