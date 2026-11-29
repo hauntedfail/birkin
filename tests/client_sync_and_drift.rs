@@ -69,7 +69,7 @@ fn sync_check_empty_root_exits_drift_and_writes_nothing() {
     assert_eq!(report["bundle_sha256"].as_str().unwrap().len(), 64);
 
     let targets = report["targets"].as_array().unwrap();
-    assert_eq!(targets.len(), 10, "expected 1 git + 1 claude + 2 hermes + 6 skills");
+    assert_eq!(targets.len(), 11, "expected 2 git + 1 claude + 2 hermes + 6 skills");
     for entry in targets {
         assert_eq!(entry["state"], "missing", "entry={entry}");
         assert!(entry["actual_sha256"].is_null());
@@ -106,7 +106,7 @@ fn sync_apply_is_deterministic_idempotent_and_check_passes() {
     assert_eq!(first["status"], "PASS");
     assert_eq!(first["exit_code"], EXIT_PASS);
     let first_targets = first["targets"].as_array().unwrap();
-    assert_eq!(first_targets.len(), 10);
+    assert_eq!(first_targets.len(), 11);
 
     let mut snapshot: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for entry in first_targets {
@@ -325,6 +325,7 @@ fn unix_sync_symlink_refused_for_leaf_and_parent_dirs() {
     let sentinel = "#!/bin/sh\necho untouched-outside-target\n";
     fs::write(&outside_victim, sentinel).unwrap();
     symlink(&outside_victim, target_root.join("git-hooks/pre-commit")).unwrap();
+    symlink(&outside_victim, target_root.join("git-hooks/pre-push")).unwrap();
 
     // 2. Dangling leaf symlink.
     let dangling_dest = outside.join("must-never-be-created.json");
@@ -343,7 +344,7 @@ fn unix_sync_symlink_refused_for_leaf_and_parent_dirs() {
         &ledger_dir,
         EXIT_DRIFT,
     );
-    assert_eq!(check["targets"].as_array().unwrap().len(), 10);
+    assert_eq!(check["targets"].as_array().unwrap().len(), 11);
     for entry in check["targets"].as_array().unwrap() {
         assert_eq!(entry["state"], "symlink_refused", "entry={entry}");
         assert!(entry["actual_sha256"].is_null());
@@ -396,9 +397,11 @@ fn sync_target_filtering_invalid_flags_and_optional_receipt() {
         &ledger_dir,
         EXIT_PASS,
     );
-    assert_eq!(git_only["targets"].as_array().unwrap().len(), 1);
+    assert_eq!(git_only["targets"].as_array().unwrap().len(), 2);
     assert_eq!(git_only["targets"][0]["target"], "git");
+    assert_eq!(git_only["targets"][1]["target"], "git");
     assert!(target_root.join("git-hooks/pre-commit").is_file());
+    assert!(target_root.join("git-hooks/pre-push").is_file());
     assert!(!target_root.join("claude").exists());
     assert!(!target_root.join("hermes").exists());
     assert!(!target_root.join("skills").exists());

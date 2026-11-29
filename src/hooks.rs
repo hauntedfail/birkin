@@ -210,6 +210,7 @@ pub fn run_pre_commit_hook(repo_root: &Path) -> Result<(i32, Vec<ProjectFinding>
     {
         findings.extend(audit_guides(&resolved, &spec, None));
     }
+    findings.extend(crate::delivery_contract::pre_commit_delivery_findings(&resolved, &spec));
 
     let dur_ms = t0.elapsed().as_millis();
     let has_errors = findings.iter().any(|f| f.severity == "error");
@@ -522,7 +523,7 @@ def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, fina
             cmd = [birkin_bin, "hook", "pre-complete", str(root), "--require", "check,verify", "--auto-proofs", "--attempt", str(attempt)]
             if draft.strip():
                 cmd.append("--response-stdin")
-            proc = subprocess.run(cmd, input=draft if draft.strip() else None, capture_output=True, text=True, timeout=10, check=False)
+            proc = subprocess.run(cmd, input=draft if draft.strip() else None, capture_output=True, text=True, timeout=25, check=False)
             if proc.returncode != 0:
                 msg = (proc.stderr or proc.stdout or "Missing Birkin verification receipts.").strip()
                 failures.append(f"{{root.name}}: {{msg}}")

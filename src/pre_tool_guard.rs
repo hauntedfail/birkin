@@ -12,12 +12,14 @@
 use crate::gate_audit::{
     extract_verify_like_ci_commands, is_birkin_spec_path, is_public_surface_path,
 };
+use crate::models::RuntimeGuardsPolicy;
 use crate::project_models::find_repo_root;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PreToolDecision {
@@ -127,10 +129,105 @@ fn is_tar_create_command(cmd: &str) -> bool {
     false
 }
 
+fn detect_protected_push_target(
+    cmd: &str,
+    workdir: Option<&str>,
+    protected: &[String],
+) -> Option<String> {
+    for line in cmd.lines() {
+        for segment in line.split(&[';', '|', '&'][..]) {
+            let tokens: Vec<&str> = segment.split_whitespace().collect();
+            let Some(git_idx) = tokens
+                .iter()
+                .position(|t| *t == "git" || t.ends_with("/git"))
+            else {
+                continue;
+            };
+            let mut repo_dir = workdir.map(PathBuf::from);
+            let mut i = git_idx + 1;
+            while i < tokens.len() {
+                if tokens[i] == "-C" && i + 1 < tokens.len() {
+                    repo_dir = Some(PathBuf::from(tokens[i + 1].trim_matches(&['"', '\''][..])));
+                    i += 2;
+                    continue;
+                }
+                if tokens[i].starts_with('-') {
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            if tokens.get(i).copied() != Some("push") {
+                continue;
+            }
+            let mut pos_args: Vec<&str> = Vec::new();
+            let mut skip_next = false;
+            for tok in &tokens[i + 1..] {
+                if skip_next {
+                    skip_next = false;
+                    continue;
+                }
+                if matches!(*tok, "--repo" | "-o" | "--push-option" | "--receive-pack" | "--exec") {
+                    skip_next = true;
+                    continue;
+                }
+                if tok.starts_with('-') {
+                    continue;
+                }
+                pos_args.push(tok.trim_matches(&['"', '\''][..]));
+            }
+            let refspecs = if pos_args.len() >= 2 {
+                &pos_args[1..]
+            } else {
+                &[][..]
+            };
+            let is_prot = |b: &str| {
+                let clean = b.trim().strip_prefix("refs/heads/").unwrap_or(b.trim());
+                protected.iter().any(|p| p == clean)
+            };
+            let mut saw_explicit_non_head_ref = false;
+            for spec in refspecs {
+                let target = if let Some((_, dst)) = spec.split_once(':') {
+                    dst
+                } else {
+                    *spec
+                };
+                if target.starts_with("refs/tags/") {
+                    saw_explicit_non_head_ref = true;
+                    continue;
+                }
+                if target != "HEAD" {
+                    saw_explicit_non_head_ref = true;
+                    if is_prot(target) {
+                        return Some(target.to_string());
+                    }
+                }
+            }
+            if !saw_explicit_non_head_ref {
+                let mut g = Command::new("git");
+                if let Some(ref dir) = repo_dir {
+                    g.current_dir(dir);
+                }
+                if let Ok(out) = g.args(["symbolic-ref", "--short", "HEAD"]).output() {
+                    if out.status.success() {
+                        let br = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !br.is_empty() && is_prot(&br) {
+                            return Some(br);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn check_terminal_command(
     cmd: &str,
+    workdir: Option<&str>,
     session_id: Option<&str>,
     state_dir: Option<&Path>,
+    guards: &RuntimeGuardsPolicy,
     is_macos: bool,
 ) -> PreToolDecision {
     let low = cmd.to_ascii_lowercase();
@@ -216,6 +313,23 @@ fn check_terminal_command(
         );
     }
 
+    // 3. Global PR workflow gate: forbid direct `git push` to protected branches
+    if guards.require_pr_workflow {
+        let protected: Vec<String> = if guards.protected_branches.is_empty() {
+            vec!["main".into(), "master".into()]
+        } else {
+            guards.protected_branches.clone()
+        };
+        if let Some(branch) = detect_protected_push_target(cmd, workdir, &protected) {
+            return PreToolDecision::block(
+                "PRETOOL_DIRECT_DEFAULT_BRANCH_PUSH",
+                format!(
+                    "[birkin pre-tool] Blocked direct `git push` to protected branch `{branch}` while global `require_pr_workflow=true`. Create a feature branch (`git checkout -b <type>/<topic>`), push that branch, and open a Pull Request (`gh pr create`)."
+                ),
+            );
+        }
+    }
+
     PreToolDecision::allow()
 }
 
@@ -243,7 +357,7 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
         return PreToolDecision::allow();
     }
 
-    // 3. Prevent weakening `.birkin/config.yaml` (`check_ci_parity: false` when CI exists)
+    // 3. Prevent weakening `.birkin/config.yaml` or global `birkin-policy.yaml`
     if is_birkin_spec_path(&path) {
         let disables_ci_parity = Regex::new(r"(?m)^\s*check_ci_parity\s*:\s*false\b")
             .unwrap()
@@ -263,6 +377,32 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
                 );
             }
         }
+        if Regex::new(r"(?m)^\s*delivery_mode\s*:\s*direct_allowed\b")
+            .unwrap()
+            .is_match(content)
+        {
+            return PreToolDecision::block(
+                "PRETOOL_BIRKIN_GATE_WEAKENING",
+                format!(
+                    "[birkin pre-tool] Blocked setting `delivery_mode: direct_allowed` in {}. Use Pull Request delivery (`delivery_mode: pr_required`).",
+                    path.display()
+                ),
+            );
+        }
+    }
+    let norm_path = raw_path.replace('\\', "/");
+    if norm_path.ends_with("birkin-policy.yaml")
+        && Regex::new(r"(?m)^\s*(?:require_pr_workflow|require_git_pre_push_hook|require_self_hosted_fonts)\s*:\s*false\b")
+            .unwrap()
+            .is_match(content)
+    {
+        return PreToolDecision::block(
+            "PRETOOL_BIRKIN_GATE_WEAKENING",
+            format!(
+                "[birkin pre-tool] Blocked weakening global Birkin runtime guard (`require_pr_workflow` / `require_git_pre_push_hook` / `require_self_hosted_fonts: false`) in {}.",
+                path.display()
+            ),
+        );
     }
 
     // 4. Prevent exposing configured internal host aliases on user-facing/public surfaces
@@ -286,6 +426,31 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
     PreToolDecision::allow()
 }
 
+/// Evaluate a pre-tool-call event deterministically with full runtime guard policy.
+pub fn evaluate_pre_tool_call_with_policy(
+    tool_name: &str,
+    args: &Value,
+    session_id: Option<&str>,
+    state_dir: Option<&Path>,
+    guards: &RuntimeGuardsPolicy,
+    is_macos: bool,
+) -> PreToolDecision {
+    match tool_name.trim() {
+        "terminal" | "bash" | "run_command" => {
+            if let Some(cmd) = extract_str(args, &["command", "cmd", "CommandLine"]) {
+                let wd = extract_str(args, &["workdir", "cwd"]);
+                check_terminal_command(cmd, wd, session_id, state_dir, guards, is_macos)
+            } else {
+                PreToolDecision::allow()
+            }
+        }
+        "write_file" | "patch" | "Write" | "Edit" | "MultiEdit" => {
+            check_file_edit(args, &guards.forbid_public_surface_tokens)
+        }
+        _ => PreToolDecision::allow(),
+    }
+}
+
 /// Evaluate a pre-tool-call event deterministically before execution (with explicit OS flag).
 pub fn evaluate_pre_tool_call_with_os(
     tool_name: &str,
@@ -295,19 +460,11 @@ pub fn evaluate_pre_tool_call_with_os(
     forbid_public_tokens: &[String],
     is_macos: bool,
 ) -> PreToolDecision {
-    match tool_name.trim() {
-        "terminal" | "bash" | "run_command" => {
-            if let Some(cmd) = extract_str(args, &["command", "cmd", "CommandLine"]) {
-                check_terminal_command(cmd, session_id, state_dir, is_macos)
-            } else {
-                PreToolDecision::allow()
-            }
-        }
-        "write_file" | "patch" | "Write" | "Edit" | "MultiEdit" => {
-            check_file_edit(args, forbid_public_tokens)
-        }
-        _ => PreToolDecision::allow(),
-    }
+    let guards = RuntimeGuardsPolicy {
+        forbid_public_surface_tokens: forbid_public_tokens.to_vec(),
+        ..RuntimeGuardsPolicy::default()
+    };
+    evaluate_pre_tool_call_with_policy(tool_name, args, session_id, state_dir, &guards, is_macos)
 }
 
 /// Evaluate a pre-tool-call event deterministically before execution.

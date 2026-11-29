@@ -13,6 +13,7 @@ pub const VALID_CONTRACTS: &[&str] = &[
     "review_closure",
     "blocker",
     "cutover",
+    "delivery",
 ];
 
 pub const VALID_TEST_PARSERS: &[&str] = &[
@@ -49,6 +50,10 @@ pub struct WorkflowSpec {
     pub test_runners: Vec<TestRunnerSpec>,
     #[serde(default)]
     pub service_build_guards: Vec<String>,
+    #[serde(default)]
+    pub delivery_mode: Option<String>,
+    #[serde(default)]
+    pub protected_branches: Vec<String>,
 }
 
 impl WorkflowSpec {
@@ -83,6 +88,13 @@ impl WorkflowSpec {
         if let Some(ref wl) = self.exclude_whitelist_path {
             if wl.trim().is_empty() {
                 return Err("workflow.exclude_whitelist_path must be non-empty when set".into());
+            }
+        }
+        if let Some(ref dm) = self.delivery_mode {
+            if !matches!(dm.as_str(), "pr_required" | "direct_allowed") {
+                return Err(format!(
+                    "Unsupported workflow.delivery_mode '{dm}' (expected 'pr_required' or 'direct_allowed')"
+                ));
             }
         }
         Ok(())

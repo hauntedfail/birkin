@@ -20,7 +20,10 @@ use crate::scope_contract::{collect_git_changed_paths, verify_task_scope_checked
 use crate::workflow_models::{
     ActiveUnitRecord, AgentRole, ApprovalTier, DispatchManifest, ReviewStateDocument,
 };
-use crate::workflow_ops_cli::{handle_blocker_verify, handle_cutover_verify, BlockerAction, CutoverAction};
+use crate::workflow_ops_cli::{
+    handle_blocker_verify, handle_cutover_verify, handle_delivery_verify, BlockerAction,
+    CutoverAction, DeliveryAction,
+};
 use crate::workflow_stage_cli::{handle_sawyer_verify, handle_stage_verify, StageVerifyArgs};
 use clap::{Args, Subcommand};
 use serde_json::{json, Map, Value};
@@ -57,6 +60,8 @@ pub enum WorkflowCommand {
     Blocker { #[command(subcommand)] action: BlockerAction },
     /// Verify live service cutover and config reload freshness evidence
     Cutover { #[command(subcommand)] action: CutoverAction },
+    /// Verify Git PR-based delivery workflow (commit, push, or complete) via Lean 4 kernel
+    Delivery { #[command(subcommand)] action: DeliveryAction },
 }
 
 #[derive(Subcommand, Debug)]
@@ -255,6 +260,7 @@ pub fn dispatch_workflow(cmd: WorkflowCommand) -> i32 {
         WorkflowCommand::ReviewClosure { action: ReviewClosureAction::Verify { state, common } } => handle_review_closure_verify(&state, &common),
         WorkflowCommand::Blocker { action: BlockerAction::Verify { evidence, common } } => handle_blocker_verify(&evidence, &common),
         WorkflowCommand::Cutover { action: CutoverAction::Verify { evidence, common } } => handle_cutover_verify(&evidence, &common),
+        WorkflowCommand::Delivery { action: DeliveryAction::Verify { action, target_branches, policy, offline, common } } => handle_delivery_verify(&action, &target_branches, policy.as_deref(), offline, &common),
     }
 }
 

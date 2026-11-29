@@ -55,6 +55,7 @@ architecture:
         - "src/ledger.rs"
         - "src/rust_ast_imports.rs"
         - "src/surface_audit.rs"
+        - "src/typography_audit.rs"
       allowed_dependencies:
         - core
         - models
@@ -62,6 +63,7 @@ architecture:
     - name: engines
       paths:
         - "src/authority_contract.rs"
+        - "src/delivery_contract.rs"
         - "src/stage_contract.rs"
         - "src/review_closure.rs"
         - "src/static_check.rs"
@@ -124,11 +126,13 @@ architecture:
     - id: no-network-in-static-or-models
       from_globs:
         - "src/authority_contract.rs"
+        - "src/delivery_contract.rs"
         - "src/stage_contract.rs"
         - "src/review_closure.rs"
         - "src/constants.rs"
         - "src/gate_audit.rs"
         - "src/surface_audit.rs"
+        - "src/typography_audit.rs"
         - "src/glob.rs"
         - "src/models.rs"
         - "src/project_models.rs"
@@ -375,6 +379,25 @@ proofs:
         - BirkinSpec.uiPhilosophyAdmitted_rejects_undeclared_visual_routes
         - BirkinSpec.uiPhilosophyAdmitted_rejects_failed_visual_routes
         - BirkinSpec.uiPhilosophyAdmitted_sound
+        - BirkinSpec.deliveryAdmitted_commit_protected_false
+        - BirkinSpec.deliveryAdmitted_push_protected_false
+        - BirkinSpec.deliveryAdmitted_push_requires_feature_branch
+        - BirkinSpec.deliveryAdmitted_push_requires_receipts
+        - BirkinSpec.deliveryAdmitted_complete_dirty_tree_false
+        - BirkinSpec.deliveryAdmitted_complete_unverified_receipts_false
+        - BirkinSpec.deliveryAdmitted_complete_direct_protected_unmerged_false
+        - BirkinSpec.deliveryAdmitted_complete_requires_pr_when_unmerged
+        - BirkinSpec.deliveryAdmitted_complete_merged_via_pr_ok
+        - BirkinSpec.evalDelivery_admitted_eq
+        - BirkinSpec.evalDelivery_rejected_nonempty
+        - BirkinSpec.typographyAdmitted_external_cdn_false
+        - BirkinSpec.typographyAdmitted_body_palt_false
+        - BirkinSpec.typographyAdmitted_missing_latin_false
+        - BirkinSpec.typographyAdmitted_missing_japanese_false
+        - BirkinSpec.typographyAdmitted_missing_import_false
+        - BirkinSpec.typographyAdmitted_sound
+        - BirkinSpec.evalTypography_admitted_eq
+        - BirkinSpec.evalTypography_rejected_nonempty
 
 workflow:
   enabled_contracts:
@@ -384,6 +407,11 @@ workflow:
     - stage
     - sawyer
     - review_closure
+    - delivery
+  delivery_mode: pr_required
+  protected_branches:
+    - main
+    - master
   require_plan_receipt: false
   toolchain_pin_files:
     - Cargo.toml

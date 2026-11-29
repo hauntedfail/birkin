@@ -143,6 +143,12 @@ private def decodeBlockerKind : String → Except String BlockerKind
   | "upstream_outage"    => .ok .upstreamOutage
   | other                => .error s!"invalid blocker kind '{other}'"
 
+private def decodeDeliveryAction : String → Except String DeliveryAction
+  | "commit"   => .ok .commit
+  | "push"     => .ok .push
+  | "complete" => .ok .complete
+  | other      => .error s!"invalid delivery action '{other}'"
+
 private def verdictJson (verdict : Verdict) (extra : List (String × JVal) := []) : JVal :=
   .obj ([
     ("ok", .bool true),
@@ -265,6 +271,36 @@ def handleRequest (req : JVal) : Except String JVal := do
       edgeAuthRedirectOnly := ← reqBool req "edge_auth_redirect_only"
     }
     pure (verdictJson (evalCutover ev))
+  | "delivery_admit" =>
+    let action ← decodeDeliveryAction (← reqStr req "action")
+    let ev : DeliveryEvidence := {
+      prRequired := ← reqBool req "pr_required",
+      isProtectedBranch := ← reqBool req "is_protected_branch",
+      isFeatureBranch := ← reqBool req "is_feature_branch",
+      hasRemote := ← reqBool req "has_remote",
+      hasCommits := ← reqBool req "has_commits",
+      isMergeCommit := ← reqBool req "is_merge_commit",
+      cleanTree := ← reqBool req "clean_tree",
+      receiptsVerified := ← reqBool req "receipts_verified",
+      remoteHeadMatches := ← reqBool req "remote_head_matches",
+      prExists := ← reqBool req "pr_exists",
+      prHeadMatches := ← reqBool req "pr_head_matches",
+      mergedViaPr := ← reqBool req "merged_via_pr"
+    }
+    pure (verdictJson (evalDelivery action ev))
+  | "typography_admit" =>
+    let ev : TypographyEvidence := {
+      isWebUiRepo := ← reqBool req "is_web_ui_repo",
+      requireSelfHosted := ← reqBool req "require_self_hosted",
+      requireLatinFont := ← reqBool req "require_latin_font",
+      requireJapaneseFont := ← reqBool req "require_japanese_font",
+      hasSelfHostedLatin := ← reqBool req "has_self_hosted_latin",
+      hasSelfHostedJapanese := ← reqBool req "has_self_hosted_japanese",
+      hasFontImportInEntry := ← reqBool req "has_font_import_in_entry",
+      externalFontCdnCount := ← reqNat req "external_font_cdn_count",
+      bodyPaltCount := ← reqNat req "body_palt_count"
+    }
+    pure (verdictJson (evalTypography ev))
   | other =>
     .error s!"unknown kernel operation '{other}'"
 

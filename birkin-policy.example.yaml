@@ -61,6 +61,19 @@ runtime_guards:
     - "sfltool*"
   # Optional internal host aliases forbidden in user-facing UI/public files via pre-tool guards.
   forbid_public_surface_tokens: []
+  # Require feature-branch + Pull Request delivery globally (forbids direct commit/push to protected branches).
+  require_pr_workflow: true
+  # Protected default branches that cannot receive direct commits or pushes when require_pr_workflow=true.
+  protected_branches:
+    - "main"
+    - "master"
+  # Require global Git pre-push hook to invoke `birkin hook pre-push`.
+  require_git_pre_push_hook: true
+  # Require self-hosted EN + JA fonts (and forbid external font CDNs / body palt) on all Web/UI repos.
+  require_self_hosted_fonts: true
+  required_font_scripts:
+    - "latin"
+    - "japanese"
 
 ui_philosophy:
   # Enforce the owner's unified UI philosophy across every Web/UI repository automatically.
