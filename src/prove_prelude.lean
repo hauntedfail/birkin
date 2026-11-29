@@ -76,42 +76,44 @@ theorem allEdgesRespectLayers_sound {rules : List LayerRule} {edges : List Layer
   intro e he
   exact List.all_eq_true.mp h e he
 
-def globMatchAux : Nat → List Char → List Char → Bool
-  | 0, _, _ => false
-  | _ + 1, [], [] => true
-  | _ + 1, [], _ :: _ => false
-  | fuel + 1, '*' :: ps, [] => globMatchAux fuel ps []
-  | fuel + 1, '*' :: ps, t :: ts =>
-    globMatchAux fuel ps (t :: ts) || globMatchAux fuel ('*' :: ps) ts
-  | _ + 1, _ :: _, [] => false
-  | fuel + 1, '?' :: ps, _ :: ts => globMatchAux fuel ps ts
-  | fuel + 1, p :: ps, t :: ts => (p == t) && globMatchAux fuel ps ts
+def globMatchStar (matchRest : List Char → Bool) : List Char → Bool
+  | [] => matchRest []
+  | t :: ts => matchRest (t :: ts) || globMatchStar matchRest ts
+
+def globMatchChars : List Char → List Char → Bool
+  | [], [] => true
+  | [], _ :: _ => false
+  | '*' :: ps, ts => globMatchStar (globMatchChars ps) ts
+  | _ :: _, [] => false
+  | '?' :: ps, _ :: ts => globMatchChars ps ts
+  | p :: ps, t :: ts => (p == t) && globMatchChars ps ts
 
 def globMatch (pat text : String) : Bool :=
-  let pl := pat.toList
-  let tl := text.toList
-  globMatchAux (pl.length + tl.length + 1) pl tl
+  globMatchChars pat.toList text.toList
+
+def matchesAnyGlobChars (pats : List (List Char)) (text : List Char) : Bool :=
+  pats.any (fun p => globMatchChars p text)
 
 def matchesAnyGlob (pats : List String) (text : String) : Bool :=
   pats.any (fun p => globMatch p text)
 
 structure ScopedImportFact where
   ruleId : String
-  rawImport : String
-  resolvedPath : Option String
+  rawImport : List Char
+  resolvedPath : Option (List Char)
   deriving DecidableEq, Repr
 
 structure ForbiddenRuleFact where
   id : String
-  forbidPatterns : List String
+  forbidPatterns : List (List Char)
   deriving DecidableEq, Repr
 
 def importViolatesRule (r : ForbiddenRuleFact) (imp : ScopedImportFact) : Bool :=
   if r.id != imp.ruleId then false
   else
-    matchesAnyGlob r.forbidPatterns imp.rawImport ||
+    matchesAnyGlobChars r.forbidPatterns imp.rawImport ||
       match imp.resolvedPath with
-      | some rp => matchesAnyGlob r.forbidPatterns rp
+      | some rp => matchesAnyGlobChars r.forbidPatterns rp
       | none => false
 
 def forbiddenHit (rules : List ForbiddenRuleFact) (imp : ScopedImportFact) : Bool :=

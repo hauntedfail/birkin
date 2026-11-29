@@ -136,18 +136,21 @@ fn verify_runner_enforces_timeout_and_captures_pass_fail() {
             cmd: "echo hello-pass".into(),
             kind: "test".into(),
             timeout_seconds: 5,
+            diagnostics_format: None,
         },
         VerifyCommand {
             name: "fail-cmd".into(),
             cmd: fail_cmd.into(),
             kind: "lint".into(),
             timeout_seconds: 5,
+            diagnostics_format: None,
         },
         VerifyCommand {
             name: "hang-cmd".into(),
             cmd: hang_cmd.into(),
             kind: "custom".into(),
             timeout_seconds: 1,
+            diagnostics_format: None,
         },
     ];
 
@@ -203,5 +206,175 @@ fn project_init_detects_polyglot_stacks() {
             .any(|c| c.name == "lean-proofs" && c.cmd == "cd lean && lake build"),
         "expected `cd lean && lake build`, got {:?}",
         spec.verify.commands
+    );
+}
+
+#[test]
+fn rust_ast_extractor_catches_nested_use_qualified_paths_attrs_and_macros() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("src/bridge")).unwrap();
+    fs::create_dir_all(root.join("src/core")).unwrap();
+    fs::write(root.join("src/core/mod.rs"), "pub struct Core;\n").unwrap();
+    fs::write(root.join("src/bridge/params.rs"), "pub struct Params;\n").unwrap();
+
+    let bridge_file = root.join("src/bridge/tools.rs");
+    fs::write(
+        &bridge_file,
+        r#"
+// ax_ng::ignored_in_comment()
+use crate::core::{Core as RenamedCore};
+use super::params::Params;
+
+#[tauri::command]
+pub fn run(state: tauri::State<'_, ()>) -> Option<String> {
+    let _s = "ax_ng::ignored_in_string";
+    let _o = ax_ng::CaptureOptions { max_depth: 2 };
+    let _v = vec![objc2_app_kit::NSRunningApplication::current()];
+    let _h = tauri::generate_handler![run];
+    Option::Some(String::from("ok"))
+}
+"#,
+    )
+    .unwrap();
+
+    let edges = extract_imports_for_file(&bridge_file, root, None);
+    let raws: Vec<&str> = edges.iter().map(|e| e.raw.as_str()).collect();
+    assert!(raws.contains(&"crate::core::Core"), "raws={raws:?}");
+    assert!(
+        edges
+            .iter()
+            .any(|e| e.raw == "super::params::Params"
+                && e.resolved_path.as_deref() == Some("src/bridge/params.rs")),
+        "edges={edges:?}"
+    );
+    assert!(raws.iter().any(|r| r.starts_with("tauri::command")), "raws={raws:?}");
+    assert!(raws.iter().any(|r| r.starts_with("tauri::State")), "raws={raws:?}");
+    assert!(raws.iter().any(|r| r.starts_with("ax_ng::CaptureOptions")), "raws={raws:?}");
+    assert!(
+        raws.iter().any(|r| r.starts_with("objc2_app_kit::NSRunningApplication")),
+        "raws={raws:?}"
+    );
+    assert!(
+        raws.iter().any(|r| r.starts_with("tauri::generate_handler")),
+        "raws={raws:?}"
+    );
+    assert!(!raws.iter().any(|r| r.contains("ignored_in_")), "raws={raws:?}");
+    assert!(!raws.iter().any(|r| r.starts_with("Option::") || r.starts_with("String::")), "raws={raws:?}");
+
+    // Proof-of-Life: sensors reject fully-qualified forbidden paths even without `use`.
+    let mut spec = ProjectSpec::default();
+    spec.project.name = "rust-ast-pol".into();
+    spec.architecture.layers = vec![
+        LayerSpec {
+            name: "core".into(),
+            paths: vec!["src/core/**".into()],
+            allowed_dependencies: vec![],
+            remediation: String::new(),
+        },
+        LayerSpec {
+            name: "bridge".into(),
+            paths: vec!["src/bridge/**".into()],
+            allowed_dependencies: vec![],
+            remediation: "bridge cannot import core".into(),
+        },
+    ];
+    spec.architecture.forbidden_imports = vec![ForbiddenImportRule {
+        id: "no-os-in-bridge".into(),
+        from_globs: vec!["src/bridge/**".into()],
+        forbid_patterns: vec!["ax_ng*".into(), "objc2*".into(), "tauri*".into()],
+        message: "No OS/Tauri dependencies in bridge.".into(),
+        remediation: "Remove direct OS/Tauri references.".into(),
+    }];
+    let (findings, _) = run_project_sensors(root, &spec, Some(&[bridge_file]));
+    let rules: Vec<&str> = findings.iter().map(|f| f.rule.as_str()).collect();
+    assert!(rules.contains(&"ARCH_LAYER_VIOLATION"), "rules={rules:?}");
+    assert!(
+        rules.contains(&"ARCH_FORBIDDEN_IMPORT:no-os-in-bridge"),
+        "rules={rules:?}"
+    );
+}
+
+#[test]
+fn verify_runner_ingests_cargo_json_and_sarif_diagnostics_fail_closed() {
+    use birkin::verify::{parse_cargo_json_diagnostics, parse_sarif_diagnostics};
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    let cargo_vc = VerifyCommand {
+        name: "cargo-clippy".into(),
+        cmd: "cargo clippy --message-format=json".into(),
+        kind: "lint".into(),
+        timeout_seconds: 30,
+        diagnostics_format: Some("cargo_json".into()),
+    };
+    let cargo_ndjson = r#"{"reason":"compiler-artifact","target":{"name":"demo"}}
+{"reason":"compiler-message","message":{"level":"error","message":"use of a disallowed type `ax_ng::CaptureOptions`","code":{"code":"clippy::disallowed_types"},"spans":[{"file_name":"src/mcp/bridge/tools.rs","line_start":42,"is_primary":true}],"children":[{"level":"help","message":"route AX access through GatewayClient"}]}}
+{"reason":"compiler-message","message":{"level":"warning","message":"function `unused` is never used","code":{"code":"dead_code"},"spans":[{"file_name":"src/lib.rs","line_start":7,"is_primary":true}],"children":[]}}
+"#;
+    let cargo_findings = parse_cargo_json_diagnostics(cargo_ndjson, root, &cargo_vc);
+    assert_eq!(cargo_findings.len(), 2, "cargo_findings={cargo_findings:?}");
+    assert_eq!(cargo_findings[0].rule, "VERIFY_DIAG:cargo-clippy:clippy::disallowed_types");
+    assert_eq!(cargo_findings[0].severity, "error");
+    assert_eq!(cargo_findings[0].file.as_deref(), Some("src/mcp/bridge/tools.rs"));
+    assert_eq!(cargo_findings[0].line, Some(42));
+    assert_eq!(cargo_findings[0].remediation, "route AX access through GatewayClient");
+    assert_eq!(cargo_findings[1].severity, "warning");
+
+    let sarif_vc = VerifyCommand {
+        name: "ruff-sarif".into(),
+        cmd: "ruff check --output-format sarif".into(),
+        kind: "lint".into(),
+        timeout_seconds: 30,
+        diagnostics_format: Some("sarif".into()),
+    };
+    let sarif_payload = r#"{
+  "version": "2.1.0",
+  "runs": [{
+    "tool": { "driver": { "name": "ruff" } },
+    "results": [
+      {
+        "ruleId": "F401",
+        "level": "error",
+        "message": { "text": "`os` imported but unused" },
+        "locations": [{
+          "physicalLocation": {
+            "artifactLocation": { "uri": "src/app.py" },
+            "region": { "startLine": 3 }
+          }
+        }]
+      },
+      {
+        "ruleId": "I001",
+        "level": "note",
+        "message": { "text": "informational note" }
+      }
+    ]
+  }]
+}"#;
+    let sarif_findings = parse_sarif_diagnostics(sarif_payload, root, &sarif_vc).unwrap();
+    assert_eq!(sarif_findings.len(), 1, "sarif_findings={sarif_findings:?}");
+    assert_eq!(sarif_findings[0].rule, "VERIFY_DIAG:ruff-sarif:F401");
+    assert_eq!(sarif_findings[0].severity, "error");
+    assert_eq!(sarif_findings[0].file.as_deref(), Some("src/app.py"));
+    assert_eq!(sarif_findings[0].line, Some(3));
+
+    // Negative / fail-closed: malformed SARIF JSON returns Err and run_verify_commands emits ADMISSION_DIAG_PARSE_ERROR.
+    assert!(parse_sarif_diagnostics("{not-json", root, &sarif_vc).is_err());
+
+    let mut spec = ProjectSpec::default();
+    spec.verify.commands = vec![VerifyCommand {
+        name: "bad-sarif".into(),
+        cmd: "echo '{not-json'".into(),
+        kind: "lint".into(),
+        timeout_seconds: 5,
+        diagnostics_format: Some("sarif".into()),
+    }];
+    let (findings, results) = run_verify_commands(root, &spec);
+    assert_eq!(results[0]["status"], "FAIL");
+    assert!(
+        findings.iter().any(|f| f.rule == "ADMISSION_DIAG_PARSE_ERROR:bad-sarif"),
+        "findings={findings:?}"
     );
 }

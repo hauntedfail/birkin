@@ -38,6 +38,22 @@ fn git_tracked_files(repo_root: &Path) -> Option<HashSet<String>> {
     Some(set)
 }
 
+fn resolve_git_pre_commit_hook(repo_root: &Path) -> PathBuf {
+    let out = Command::new("git")
+        .current_dir(repo_root)
+        .args(["rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-commit"])
+        .output();
+    if let Ok(output) = out {
+        if output.status.success() {
+            let resolved = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !resolved.is_empty() {
+                return PathBuf::from(resolved);
+            }
+        }
+    }
+    repo_root.join(".git").join("hooks").join("pre-commit")
+}
+
 fn strip_fenced_code(md_text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut in_fence = false;
@@ -489,7 +505,7 @@ pub fn build_readiness_scorecard(
     let has_layers =
         !spec.architecture.layers.is_empty() || !spec.architecture.forbidden_imports.is_empty();
     let has_verify = !spec.verify.commands.is_empty();
-    let pre_commit = repo_root.join(".git").join("hooks").join("pre-commit");
+    let pre_commit = resolve_git_pre_commit_hook(repo_root);
     let has_hooks = pre_commit.is_file()
         && fs::read_to_string(&pre_commit)
             .map(|t| t.contains("birkin"))

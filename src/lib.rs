@@ -37,6 +37,7 @@ pub mod prove_audit;
 pub mod prove_lean;
 pub mod report;
 pub mod review_closure;
+pub mod rust_ast_imports;
 pub mod scope_contract;
 pub mod semantic;
 pub mod sensors;

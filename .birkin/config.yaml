@@ -52,6 +52,7 @@ architecture:
         - "src/imports_parser.rs"
         - "src/lean_kernel.rs"
         - "src/ledger.rs"
+        - "src/rust_ast_imports.rs"
       allowed_dependencies:
         - core
         - models
@@ -123,6 +124,7 @@ architecture:
         - "src/proof_models.rs"
         - "src/workflow_models.rs"
         - "src/imports_parser.rs"
+        - "src/rust_ast_imports.rs"
         - "src/lean_kernel.rs"
         - "src/lean_certify.rs"
         - "src/plan_contract.rs"
@@ -201,6 +203,7 @@ invariants:
         - "src/scope_contract.rs"
         - "src/semantic.rs"
         - "src/ledger.rs"
+        - "src/rust_ast_imports.rs"
         - "src/client_sync.rs"
         - "src/steer.rs"
         - "src/gc.rs"

@@ -344,102 +344,14 @@ pub fn extract_go_imports(
     edges
 }
 
-fn resolve_rust_path(parts: &[&str], repo_root: &Path, base_dir: &Path) -> Option<String> {
-    for len in (1..=parts.len()).rev() {
-        let mut candidate = base_dir.to_path_buf();
-        for p in &parts[..len] {
-            candidate.push(p);
-        }
-        let rs_file = candidate.with_extension("rs");
-        if rs_file.is_file() {
-            return rel_posix(&rs_file, repo_root);
-        }
-        let mod_rs = candidate.join("mod.rs");
-        if mod_rs.is_file() {
-            return rel_posix(&mod_rs, repo_root);
-        }
-    }
-    None
-}
-
 pub fn extract_rust_imports(file_path: &Path, repo_root: &Path) -> Vec<ImportEdge> {
     let Some(rel) = rel_posix(file_path, repo_root) else {
         return Vec::new();
     };
-    let Ok(text) = fs::read_to_string(file_path) else {
-        return Vec::new();
-    };
-    let cleaned = strip_c_comments(&text);
-    let crate_src = repo_root.join("src");
-    let use_re = Regex::new(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+([^;]+);").unwrap();
-    let mod_re = Regex::new(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;").unwrap();
-
-    let mut edges = Vec::new();
-    let lines: Vec<&str> = cleaned.lines().collect();
-    let mut idx = 0;
-    while idx < lines.len() {
-        let line_no = idx + 1;
-        let line = lines[idx];
-
-        // Handle multi-line `use crate::foo::{\n ...\n};`
-        let trimmed = line.trim();
-        let mut stmt = line.to_string();
-        if (trimmed.starts_with("use ") || trimmed.starts_with("pub use ") || trimmed.starts_with("pub("))
-            && trimmed.contains("use ")
-            && !trimmed.contains(';')
-        {
-            while idx + 1 < lines.len() {
-                idx += 1;
-                stmt.push(' ');
-                stmt.push_str(lines[idx].trim());
-                if lines[idx].contains(';') {
-                    break;
-                }
-            }
-        }
-
-        if let Some(caps) = use_re.captures(&stmt) {
-            let raw_expr = caps[1].trim();
-            let base_expr = raw_expr
-                .split('{')
-                .next()
-                .unwrap_or(raw_expr)
-                .trim_end_matches(':')
-                .split(" as ")
-                .next()
-                .unwrap_or("")
-                .trim();
-            let parts: Vec<&str> = base_expr.split("::").filter(|p| !p.is_empty()).collect();
-            let mut resolved = None;
-            if parts.first() == Some(&"crate") && crate_src.is_dir() {
-                resolved = resolve_rust_path(&parts[1..], repo_root, &crate_src);
-            } else if parts.first() == Some(&"super") {
-                let mut parent_dir = file_path.parent().unwrap_or(repo_root).to_path_buf();
-                let mut ups = 0;
-                while ups < parts.len() && parts[ups] == "super" {
-                    if let Some(p) = parent_dir.parent() {
-                        parent_dir = p.to_path_buf();
-                    }
-                    ups += 1;
-                }
-                if ups < parts.len() {
-                    resolved = resolve_rust_path(&parts[ups..], repo_root, &parent_dir);
-                }
-            }
-            edges.push(ImportEdge::new(&rel, line_no, raw_expr, resolved));
-            idx += 1;
-            continue;
-        }
-
-        if let Some(caps) = mod_re.captures(line) {
-            let mod_name = &caps[1];
-            let base_dir = file_path.parent().unwrap_or(repo_root);
-            let resolved = resolve_rust_path(&[mod_name], repo_root, base_dir);
-            edges.push(ImportEdge::new(&rel, line_no, format!("mod {mod_name}"), resolved));
-        }
-        idx += 1;
-    }
-    edges
+    crate::rust_ast_imports::extract_rust_ast_imports(file_path, repo_root)
+        .into_iter()
+        .map(|hit| ImportEdge::new(&rel, hit.line, hit.raw, hit.resolved_path))
+        .collect()
 }
 
 fn resolve_ts_import(specifier: &str, file_path: &Path, repo_root: &Path) -> Option<String> {

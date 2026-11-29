@@ -287,6 +287,7 @@ fn ci_parity_ignores_release_workflows_and_matches_bun_and_birkin_invocations() 
         cmd: "bun run verify".into(),
         kind: "test".into(),
         timeout_seconds: 120,
+        diagnostics_format: None,
     }];
     let findings = audit_guides(root, &spec, Some(NaiveDate::from_ymd_opt(2026, 11, 26).unwrap()));
     let drift_cmds: Vec<&str> = findings
@@ -317,4 +318,60 @@ fn detect_project_spec_recognizes_bun_runner() {
     assert!(spec.project.languages.contains(&"typescript".to_string()));
     assert_eq!(spec.verify.commands.len(), 1);
     assert_eq!(spec.verify.commands[0].cmd, "bun run verify");
+}
+
+#[test]
+fn scorecard_detects_pre_commit_hook_under_custom_hooks_path_and_worktree() {
+    use birkin::guides::build_readiness_scorecard;
+    use std::process::Command;
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("repo");
+    let hooks_dir = tmp.path().join("custom-hooks");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&hooks_dir).unwrap();
+
+    let git_ok = |dir: &std::path::Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Birkin Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Birkin Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+    };
+
+    git_ok(&root, &["init", "-q"]);
+    fs::write(root.join("README.md"), "# demo\n").unwrap();
+    git_ok(&root, &["add", "README.md"]);
+    git_ok(&root, &["commit", "-q", "-m", "init"]);
+    git_ok(&root, &["config", "core.hooksPath", &hooks_dir.to_string_lossy()]);
+
+    let wt = tmp.path().join("wt-feature");
+    git_ok(&root, &["worktree", "add", "-q", "-b", "feat/hook-check", &wt.to_string_lossy()]);
+
+    let spec = birkin::project_models::ProjectSpec::default();
+
+    // Negative: no hook file yet -> false
+    let sc_before = build_readiness_scorecard(&wt, &spec, &[], &[], &[]);
+    assert_eq!(sc_before["observability"]["git_pre_commit_wired"], false);
+
+    // Negative: hook exists without birkin -> false
+    fs::write(hooks_dir.join("pre-commit"), "#!/bin/sh\necho plain\n").unwrap();
+    let sc_plain = build_readiness_scorecard(&wt, &spec, &[], &[], &[]);
+    assert_eq!(sc_plain["observability"]["git_pre_commit_wired"], false);
+
+    // Positive: birkin hook in core.hooksPath detected from worktree -> true
+    fs::write(
+        hooks_dir.join("pre-commit"),
+        "#!/bin/sh\nbirkin hook pre-commit \"$(git rev-parse --show-toplevel)\"\n",
+    )
+    .unwrap();
+    let sc_wired = build_readiness_scorecard(&wt, &spec, &[], &[], &[]);
+    assert_eq!(sc_wired["observability"]["git_pre_commit_wired"], true);
 }

@@ -132,6 +132,33 @@ fn lean_str_list(items: &[String]) -> String {
     format!("[{}]", inner.join(", "))
 }
 
+fn lean_char_list(s: &str) -> String {
+    if s.is_empty() {
+        return "[]".into();
+    }
+    let inner: Vec<String> = s
+        .chars()
+        .map(|ch| match ch {
+            '\\' => "'\\\\'".into(),
+            '\'' => "'\\''".into(),
+            '\n' => "'\\n'".into(),
+            '\r' => "'\\r'".into(),
+            '\t' => "'\\t'".into(),
+            c if c.is_ascii_graphic() || c == ' ' => format!("'{c}'"),
+            c => format!("Char.ofNat {}", c as u32),
+        })
+        .collect();
+    format!("[{}]", inner.join(", "))
+}
+
+fn lean_char_list_list(items: &[String]) -> String {
+    if items.is_empty() {
+        return "[]".into();
+    }
+    let inner: Vec<String> = items.iter().map(|s| lean_char_list(s)).collect();
+    format!("[{}]", inner.join(", "))
+}
+
 fn emit_state_machine(sm: &StateMachineSpec, out: &mut String, theorems: &mut Vec<String>) {
     let id = sanitize_lean_ident(&sm.id);
     let transitions: Vec<String> = sm
@@ -344,7 +371,7 @@ pub fn generate_lean_obligation(
                 format!(
                     "{{ id := {}, forbidPatterns := {} }}",
                     escape_lean_str(&r.id),
-                    lean_str_list(&r.forbid_patterns)
+                    lean_char_list_list(&r.forbid_patterns)
                 )
             })
             .collect();
@@ -354,13 +381,13 @@ pub fn generate_lean_obligation(
             .into_iter()
             .map(|imp| {
                 let res = match &imp.resolved_path {
-                    Some(p) => format!("some {}", escape_lean_str(p)),
+                    Some(p) => format!("some {}", lean_char_list(p)),
                     None => "none".into(),
                 };
                 format!(
                     "{{ ruleId := {}, rawImport := {}, resolvedPath := {res} }}",
                     escape_lean_str(&imp.rule_id),
-                    escape_lean_str(&imp.raw_import)
+                    lean_char_list(&imp.raw_import)
                 )
             })
             .collect();

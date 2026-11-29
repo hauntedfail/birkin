@@ -23,6 +23,7 @@ pub fn detect_project_spec(repo_root: &Path) -> ProjectSpec {
                 cmd: "ruff check src tests".into(),
                 kind: "lint".into(),
                 timeout_seconds: 120,
+                diagnostics_format: None,
             });
         }
         if text.contains("pytest") || repo_root.join("tests").is_dir() {
@@ -31,6 +32,7 @@ pub fn detect_project_spec(repo_root: &Path) -> ProjectSpec {
                 cmd: "pytest -v".into(),
                 kind: "test".into(),
                 timeout_seconds: 300,
+                diagnostics_format: None,
             });
         }
     }
@@ -42,12 +44,14 @@ pub fn detect_project_spec(repo_root: &Path) -> ProjectSpec {
             cmd: "go vet ./...".into(),
             kind: "lint".into(),
             timeout_seconds: 120,
+            diagnostics_format: None,
         });
         commands.push(VerifyCommand {
             name: "go-test".into(),
             cmd: "go test ./...".into(),
             kind: "test".into(),
             timeout_seconds: 300,
+            diagnostics_format: None,
         });
     }
 
@@ -58,12 +62,14 @@ pub fn detect_project_spec(repo_root: &Path) -> ProjectSpec {
             cmd: "cargo clippy --all-targets -- -D warnings".into(),
             kind: "lint".into(),
             timeout_seconds: 180,
+            diagnostics_format: None,
         });
         commands.push(VerifyCommand {
             name: "cargo-test".into(),
             cmd: "cargo test".into(),
             kind: "test".into(),
             timeout_seconds: 300,
+            diagnostics_format: None,
         });
     }
 
@@ -83,6 +89,7 @@ pub fn detect_project_spec(repo_root: &Path) -> ProjectSpec {
             cmd: cmd.into(),
             kind: "build".into(),
             timeout_seconds: 300,
+            diagnostics_format: None,
         });
         lean_projects.push(LeanProjectSpec {
             name: "lean-spec".into(),
@@ -121,6 +128,7 @@ pub fn detect_project_spec(repo_root: &Path) -> ProjectSpec {
                             cmd: format!("{runner} run verify"),
                             kind: "test".into(),
                             timeout_seconds: 300,
+                            diagnostics_format: None,
                         });
                     } else {
                         for (key, kind) in [
@@ -135,6 +143,7 @@ pub fn detect_project_spec(repo_root: &Path) -> ProjectSpec {
                                     cmd: format!("{runner} run {key}"),
                                     kind: kind.into(),
                                     timeout_seconds: 300,
+                                    diagnostics_format: None,
                                 });
                             }
                         }

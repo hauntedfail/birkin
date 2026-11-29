@@ -411,3 +411,59 @@ fn prove_enforces_lean_memory_limit_config_and_runtime() {
         out.findings
     );
 }
+
+#[test]
+fn prove_rejects_unimported_qualified_rust_path_and_passes_when_fixed() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    git(root, &["init", "-q"]);
+    fs::create_dir_all(root.join(".birkin")).unwrap();
+    fs::create_dir_all(root.join("src/bridge")).unwrap();
+    fs::write(
+        root.join("src/bridge/tools.rs"),
+        "pub fn bad() { let _ = ax_ng::CaptureOptions::default(); }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(".birkin/config.yaml"),
+        r#"version: 1
+project:
+  name: rust-qualified-pol
+  languages: [rust]
+architecture:
+  layers:
+    - name: bridge
+      paths: ["src/bridge/**"]
+      allowed_dependencies: []
+  forbidden_imports:
+    - id: no-ax-in-bridge
+      from_globs: ["src/bridge/**"]
+      forbid_patterns: ["ax_ng*", "tauri*"]
+      message: "Bridge must not reference AX or Tauri."
+      remediation: "Route through gateway."
+proofs:
+  prove_architecture: true
+"#,
+    )
+    .unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "initial"]);
+
+    let (spec, _) = load_project_spec(root, None).unwrap();
+    let fail_out = run_prove(root, &spec, None, false);
+    assert_eq!(fail_out.exit_code, EXIT_STATIC);
+    assert!(
+        fail_out
+            .findings
+            .iter()
+            .any(|f| f.rule == "PROOF_FORBIDDEN_IMPORT:no-ax-in-bridge"),
+        "expected qualified path violation, got {:?}",
+        fail_out.findings
+    );
+
+    // Fix the violation and confirm Lean proves compliance.
+    fs::write(root.join("src/bridge/tools.rs"), "pub fn good() -> usize { 42 }\n").unwrap();
+    let pass_out = run_prove(root, &spec, None, false);
+    assert_eq!(pass_out.exit_code, EXIT_PASS, "findings={:?}", pass_out.findings);
+    assert!(pass_out.theorems_proved.iter().any(|t| t == "BirkinProof.repo_no_forbidden_imports"));
+}

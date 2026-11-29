@@ -166,6 +166,8 @@ pub struct VerifyCommand {
     pub kind: String,
     #[serde(default = "default_verify_timeout")]
     pub timeout_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics_format: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -386,6 +388,14 @@ impl ProjectSpec {
                     "verify.commands.{}.timeout_seconds must be positive",
                     cmd.name
                 ));
+            }
+            if let Some(ref fmt) = cmd.diagnostics_format {
+                if !["none", "cargo_json", "sarif"].contains(&fmt.as_str()) {
+                    return Err(format!(
+                        "Invalid verify.commands.{}.diagnostics_format '{}' (expected none, cargo_json, or sarif)",
+                        cmd.name, fmt
+                    ));
+                }
             }
         }
         for rule in &self.invariants.custom_regex_rules {
