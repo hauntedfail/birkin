@@ -409,10 +409,14 @@ theorem allRoutesGuardsValid_sound {obs : List DataObservedRouteFact} {declared 
 structure UiRenderedBudget where
   minTextContrastX100 : Nat
   minSurfaceContrastX100 : Nat
+  maxSurfaceContrastX100 : Nat
   maxXsTextPct : Nat
   maxBorderedBoxes : Nat
   maxFilterChips : Nat
   maxMetaPerItem : Nat
+  maxCircleIndicators : Nat
+  maxClippedTitles : Nat
+  maxMobileOverflowPx : Nat
   minRowHeightPx : Nat
   minBodyLineHeightX100 : Nat
   minFixtureItems : Nat
@@ -423,10 +427,14 @@ structure UiRenderedRouteFact where
   minTextContrastX100 : Nat
   lowContrastNodes : Nat
   minSurfaceContrastX100 : Nat
+  maxSurfaceContrastX100 : Nat
   xsTextPct : Nat
   borderedBoxes : Nat
   visibleFilterChips : Nat
   maxMetaPerItem : Nat
+  circleIndicatorCount : Nat
+  clippedTitlesCount : Nat
+  mobileOverflowPx : Nat
   minRowHeightPx : Nat
   minBodyLineHeightX100 : Nat
   brokenImageCount : Nat
@@ -502,10 +510,14 @@ def uiRenderedRouteValid (b : UiRenderedBudget) (r : UiRenderedRouteFact) : Bool
   decide (r.minTextContrastX100 ≥ b.minTextContrastX100) &&
   decide (r.lowContrastNodes = 0) &&
   decide (r.minSurfaceContrastX100 ≥ b.minSurfaceContrastX100) &&
+  decide (r.maxSurfaceContrastX100 ≤ b.maxSurfaceContrastX100) &&
   decide (r.xsTextPct ≤ b.maxXsTextPct) &&
   decide (r.borderedBoxes ≤ b.maxBorderedBoxes) &&
   decide (r.visibleFilterChips ≤ b.maxFilterChips) &&
   decide (r.maxMetaPerItem ≤ b.maxMetaPerItem) &&
+  decide (r.circleIndicatorCount ≤ b.maxCircleIndicators) &&
+  decide (r.clippedTitlesCount ≤ b.maxClippedTitles) &&
+  decide (r.mobileOverflowPx ≤ b.maxMobileOverflowPx) &&
   decide (r.minRowHeightPx ≥ b.minRowHeightPx) &&
   decide (r.minBodyLineHeightX100 ≥ b.minBodyLineHeightX100)
 

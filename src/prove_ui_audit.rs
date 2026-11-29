@@ -23,10 +23,18 @@ pub struct UiRenderedRouteReport {
     pub min_text_contrast_x100: u32,
     pub low_contrast_nodes: u32,
     pub min_surface_contrast_x100: u32,
+    #[serde(default)]
+    pub max_surface_contrast_x100: u32,
     pub xs_text_pct: u32,
     pub bordered_boxes: u32,
     pub visible_filter_chips: u32,
     pub max_meta_per_item: u32,
+    #[serde(default)]
+    pub circle_indicator_count: u32,
+    #[serde(default)]
+    pub clipped_titles_count: u32,
+    #[serde(default)]
+    pub mobile_overflow_px: u32,
     pub min_row_height_px: u32,
     pub min_body_line_height_x100: u32,
     #[serde(default)]
@@ -244,6 +252,13 @@ pub fn extract_ui_rendered_audit_facts(
                 audit.min_surface_contrast_x100 as f64 / 100.0
             ));
         }
+        if r.max_surface_contrast_x100 > audit.max_surface_contrast_x100 {
+            errs.push(format!(
+                "over-contrasted wireframe border {:.2}:1 (max {:.2}:1)",
+                r.max_surface_contrast_x100 as f64 / 100.0,
+                audit.max_surface_contrast_x100 as f64 / 100.0
+            ));
+        }
         if r.xs_text_pct > audit.max_xs_text_pct {
             errs.push(format!(
                 "12px micro-text ratio {}% (max {}%)",
@@ -266,6 +281,24 @@ pub fn extract_ui_rendered_audit_facts(
             errs.push(format!(
                 "max {} metadata/tag items per row/card (max {})",
                 r.max_meta_per_item, audit.max_meta_per_item
+            ));
+        }
+        if r.circle_indicator_count > audit.max_circle_indicators {
+            errs.push(format!(
+                "{} circular indicator dot(s) (max {})",
+                r.circle_indicator_count, audit.max_circle_indicators
+            ));
+        }
+        if r.clipped_titles_count > audit.max_clipped_titles {
+            errs.push(format!(
+                "{} clipped title(s)/heading(s) (max {})",
+                r.clipped_titles_count, audit.max_clipped_titles
+            ));
+        }
+        if r.mobile_overflow_px > audit.max_mobile_overflow_px {
+            errs.push(format!(
+                "mobile horizontal overflow {}px (max {}px)",
+                r.mobile_overflow_px, audit.max_mobile_overflow_px
             ));
         }
         if r.min_row_height_px < audit.min_row_height_px {
@@ -415,13 +448,17 @@ pub fn emit_ui_rendered_audit_lean(
         audit.fixture_items
     ));
     out.push_str(&format!(
-        "def uiRenderedBudget : UiRenderedBudget := {{\n  minTextContrastX100 := {},\n  minSurfaceContrastX100 := {},\n  maxXsTextPct := {},\n  maxBorderedBoxes := {},\n  maxFilterChips := {},\n  maxMetaPerItem := {},\n  minRowHeightPx := {},\n  minBodyLineHeightX100 := {},\n  minFixtureItems := {}\n}}\n",
+        "def uiRenderedBudget : UiRenderedBudget := {{\n  minTextContrastX100 := {},\n  minSurfaceContrastX100 := {},\n  maxSurfaceContrastX100 := {},\n  maxXsTextPct := {},\n  maxBorderedBoxes := {},\n  maxFilterChips := {},\n  maxMetaPerItem := {},\n  maxCircleIndicators := {},\n  maxClippedTitles := {},\n  maxMobileOverflowPx := {},\n  minRowHeightPx := {},\n  minBodyLineHeightX100 := {},\n  minFixtureItems := {}\n}}\n",
         b.min_text_contrast_x100,
         b.min_surface_contrast_x100,
+        b.max_surface_contrast_x100,
         b.max_xs_text_pct,
         b.max_bordered_boxes,
         b.max_filter_chips,
         b.max_meta_per_item,
+        b.max_circle_indicators,
+        b.max_clipped_titles,
+        b.max_mobile_overflow_px,
         b.min_row_height_px,
         b.min_body_line_height_x100,
         b.min_fixture_items,
@@ -440,15 +477,19 @@ pub fn emit_ui_rendered_audit_lean(
         .iter()
         .map(|r| {
             format!(
-                "{{ routePath := {}, minTextContrastX100 := {}, lowContrastNodes := {}, minSurfaceContrastX100 := {}, xsTextPct := {}, borderedBoxes := {}, visibleFilterChips := {}, maxMetaPerItem := {}, minRowHeightPx := {}, minBodyLineHeightX100 := {}, brokenImageCount := {}, visualMediaCount := {}, loadedImageCount := {}, minMediaWidthPx := {}, minMediaHeightPx := {}, mediaCoveragePct := {}, textOnlyListLock := {} }}",
+                "{{ routePath := {}, minTextContrastX100 := {}, lowContrastNodes := {}, minSurfaceContrastX100 := {}, maxSurfaceContrastX100 := {}, xsTextPct := {}, borderedBoxes := {}, visibleFilterChips := {}, maxMetaPerItem := {}, circleIndicatorCount := {}, clippedTitlesCount := {}, mobileOverflowPx := {}, minRowHeightPx := {}, minBodyLineHeightX100 := {}, brokenImageCount := {}, visualMediaCount := {}, loadedImageCount := {}, minMediaWidthPx := {}, minMediaHeightPx := {}, mediaCoveragePct := {}, textOnlyListLock := {} }}",
                 escape_lean_str(&r.route),
                 r.min_text_contrast_x100,
                 r.low_contrast_nodes,
                 r.min_surface_contrast_x100,
+                r.max_surface_contrast_x100,
                 r.xs_text_pct,
                 r.bordered_boxes,
                 r.visible_filter_chips,
                 r.max_meta_per_item,
+                r.circle_indicator_count,
+                r.clipped_titles_count,
+                r.mobile_overflow_px,
                 r.min_row_height_px,
                 r.min_body_line_height_x100,
                 r.broken_image_count,
