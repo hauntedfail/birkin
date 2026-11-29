@@ -234,3 +234,123 @@ export function ProvidersClient({ initialData }: { initialData: unknown }) {
     );
     assert!(rules.contains(&"PROOF_KERNEL_REJECTED"), "rules={rules:?}");
 }
+
+#[test]
+fn ui_rendered_audit_proves_positive_and_falsifies_stale_slop_and_dimming() {
+    use birkin::prove_ui_audit::compute_ui_source_fingerprint;
+
+    let tmp = init_web_repo();
+    let root = tmp.path();
+    let cfg_path = root.join(".birkin/config.yaml");
+    let orig_cfg = fs::read_to_string(&cfg_path).unwrap();
+    let patched_cfg = orig_cfg.replace(
+        "    forbid_manual_refresh: true",
+        r#"    forbid_manual_refresh: true
+    forbid_opacity_dimming: true
+    rendered_audit:
+      report_path: .birkin/ui-audit-report.json
+      required_routes:
+        - /providers
+      min_text_contrast_x100: 450
+      min_surface_contrast_x100: 180
+      max_xs_text_pct: 45
+      max_bordered_boxes: 28
+      max_filter_chips: 10
+      max_meta_per_item: 4
+      min_row_height_px: 44
+      min_body_line_height_x100: 145
+      min_fixture_items: 50"#,
+    );
+    fs::write(&cfg_path, patched_cfg).unwrap();
+
+    let (spec, _) = load_project_spec(root, None).unwrap();
+    let ui_spec = spec.proofs.ui_uniformity.as_ref().unwrap();
+    let audit_spec = ui_spec.rendered_audit.as_ref().unwrap();
+    let fp = compute_ui_source_fingerprint(
+        &fs::canonicalize(root).unwrap(),
+        &spec,
+        ui_spec,
+        audit_spec,
+    );
+
+    // 1. Positive proof with fresh fingerprint & compliant ergonomics/contrast
+    let good_report = serde_json::json!({
+        "source_fingerprint": fp,
+        "fixture_items": 80,
+        "routes": [{
+            "route": "/providers",
+            "min_text_contrast_x100": 680,
+            "low_contrast_nodes": 0,
+            "min_surface_contrast_x100": 210,
+            "xs_text_pct": 22,
+            "bordered_boxes": 8,
+            "visible_filter_chips": 3,
+            "max_meta_per_item": 3,
+            "min_row_height_px": 48,
+            "min_body_line_height_x100": 150
+        }]
+    });
+    fs::write(
+        root.join(".birkin/ui-audit-report.json"),
+        serde_json::to_string_pretty(&good_report).unwrap(),
+    )
+    .unwrap();
+
+    let ok_outcome = run_prove(root, &spec, None, true);
+    assert_eq!(ok_outcome.exit_code, EXIT_PASS, "findings={:?}", ok_outcome.findings);
+    assert!(ok_outcome
+        .theorems_proved
+        .iter()
+        .any(|t| t == "BirkinProof.ui_no_opacity_contrast_dimming"));
+    assert!(ok_outcome
+        .theorems_proved
+        .iter()
+        .any(|t| t == "BirkinProof.ui_audit_fingerprint_fresh"));
+    assert!(ok_outcome
+        .theorems_proved
+        .iter()
+        .any(|t| t == "BirkinProof.ui_audit_rendered_ergonomics_sound"));
+
+    // 2. Negative falsification: stale fingerprint + toy fixture + overcrowded low-contrast slop + opacity dimming
+    fs::write(
+        root.join("components/features/ProvidersClient.tsx"),
+        r#"import { ConsolePage } from "@hauntedfail/sibyl-ui";
+import { useLiveSync } from "@/lib/live";
+export function ProvidersClient({ data }: { data: unknown }) {
+  const synced = useLiveSync("/api/providers", data);
+  return <ConsolePage title="Providers"><div className="opacity-65">{String(synced)}</div></ConsolePage>;
+}
+"#,
+    )
+    .unwrap();
+    let bad_report = serde_json::json!({
+        "source_fingerprint": "deadbeef",
+        "fixture_items": 4,
+        "routes": [{
+            "route": "/providers",
+            "min_text_contrast_x100": 380,
+            "low_contrast_nodes": 3,
+            "min_surface_contrast_x100": 132,
+            "xs_text_pct": 88,
+            "bordered_boxes": 64,
+            "visible_filter_chips": 20,
+            "max_meta_per_item": 9,
+            "min_row_height_px": 28,
+            "min_body_line_height_x100": 120
+        }]
+    });
+    fs::write(
+        root.join(".birkin/ui-audit-report.json"),
+        serde_json::to_string_pretty(&bad_report).unwrap(),
+    )
+    .unwrap();
+
+    let bad_outcome = run_prove(root, &spec, None, true);
+    assert_eq!(bad_outcome.exit_code, EXIT_STATIC);
+    let rules: Vec<&str> = bad_outcome.findings.iter().map(|f| f.rule.as_str()).collect();
+    assert!(rules.contains(&"PROOF_UI_OPACITY_DIMMING"), "rules={rules:?}");
+    assert!(rules.contains(&"PROOF_UI_AUDIT_STALE"), "rules={rules:?}");
+    assert!(rules.contains(&"PROOF_UI_AUDIT_TOY_FIXTURE"), "rules={rules:?}");
+    assert!(rules.contains(&"PROOF_UI_RENDERED_ERGONOMICS"), "rules={rules:?}");
+    assert!(rules.contains(&"PROOF_KERNEL_REJECTED"), "rules={rules:?}");
+}

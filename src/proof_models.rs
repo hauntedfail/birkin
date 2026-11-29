@@ -115,6 +115,62 @@ pub struct LeanProjectSpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub struct UiRenderedAuditSpec {
+    pub report_path: String,
+    #[serde(default)]
+    pub fingerprint_globs: Vec<String>,
+    #[serde(default)]
+    pub required_routes: Vec<String>,
+    #[serde(default = "default_min_text_contrast_x100")]
+    pub min_text_contrast_x100: u32,
+    #[serde(default = "default_min_surface_contrast_x100")]
+    pub min_surface_contrast_x100: u32,
+    #[serde(default = "default_max_xs_text_pct")]
+    pub max_xs_text_pct: u32,
+    #[serde(default = "default_max_bordered_boxes")]
+    pub max_bordered_boxes: u32,
+    #[serde(default = "default_max_filter_chips")]
+    pub max_filter_chips: u32,
+    #[serde(default = "default_max_meta_per_item")]
+    pub max_meta_per_item: u32,
+    #[serde(default = "default_min_row_height_px")]
+    pub min_row_height_px: u32,
+    #[serde(default = "default_min_body_line_height_x100")]
+    pub min_body_line_height_x100: u32,
+    #[serde(default = "default_min_fixture_items")]
+    pub min_fixture_items: u32,
+}
+
+fn default_min_text_contrast_x100() -> u32 {
+    450
+}
+fn default_min_surface_contrast_x100() -> u32 {
+    180
+}
+fn default_max_xs_text_pct() -> u32 {
+    45
+}
+fn default_max_bordered_boxes() -> u32 {
+    28
+}
+fn default_max_filter_chips() -> u32 {
+    10
+}
+fn default_max_meta_per_item() -> u32 {
+    4
+}
+fn default_min_row_height_px() -> u32 {
+    44
+}
+fn default_min_body_line_height_x100() -> u32 {
+    145
+}
+fn default_min_fixture_items() -> u32 {
+    50
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct UiUniformityProofSpec {
     #[serde(default)]
     pub ui_package: String,
@@ -134,6 +190,10 @@ pub struct UiUniformityProofSpec {
     pub forbid_badge_tones: Vec<String>,
     #[serde(default = "default_true")]
     pub forbid_manual_refresh: bool,
+    #[serde(default)]
+    pub forbid_opacity_dimming: bool,
+    #[serde(default)]
+    pub rendered_audit: Option<UiRenderedAuditSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -311,6 +371,19 @@ impl ProofsSpec {
                     "proofs.ui_uniformity.approved_templates must be non-empty when page_globs is set"
                         .into(),
                 );
+            }
+            if let Some(ref audit) = ui.rendered_audit {
+                if audit.report_path.trim().is_empty() {
+                    return Err(
+                        "proofs.ui_uniformity.rendered_audit.report_path must be non-empty".into(),
+                    );
+                }
+                if audit.required_routes.is_empty() {
+                    return Err(
+                        "proofs.ui_uniformity.rendered_audit.required_routes must be non-empty"
+                            .into(),
+                    );
+                }
             }
         }
 

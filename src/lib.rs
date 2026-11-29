@@ -41,6 +41,7 @@ pub mod prove_audit;
 pub mod prove_data;
 pub mod prove_lean;
 pub mod prove_ui;
+pub mod prove_ui_audit;
 pub mod report;
 pub mod review_closure;
 pub mod rust_ast_imports;

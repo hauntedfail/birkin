@@ -405,3 +405,59 @@ theorem allRoutesGuardsValid_sound {obs : List DataObservedRouteFact} {declared 
     ∀ d ∈ declared, routeGuardsValid obs d = true := by
   intro d hd
   exact List.all_eq_true.mp h d hd
+
+structure UiRenderedBudget where
+  minTextContrastX100 : Nat
+  minSurfaceContrastX100 : Nat
+  maxXsTextPct : Nat
+  maxBorderedBoxes : Nat
+  maxFilterChips : Nat
+  maxMetaPerItem : Nat
+  minRowHeightPx : Nat
+  minBodyLineHeightX100 : Nat
+  minFixtureItems : Nat
+  deriving DecidableEq, Repr
+
+structure UiRenderedRouteFact where
+  routePath : String
+  minTextContrastX100 : Nat
+  lowContrastNodes : Nat
+  minSurfaceContrastX100 : Nat
+  xsTextPct : Nat
+  borderedBoxes : Nat
+  visibleFilterChips : Nat
+  maxMetaPerItem : Nat
+  minRowHeightPx : Nat
+  minBodyLineHeightX100 : Nat
+  deriving DecidableEq, Repr
+
+def uiRenderedRouteValid (b : UiRenderedBudget) (r : UiRenderedRouteFact) : Bool :=
+  decide (r.minTextContrastX100 ≥ b.minTextContrastX100) &&
+  decide (r.lowContrastNodes = 0) &&
+  decide (r.minSurfaceContrastX100 ≥ b.minSurfaceContrastX100) &&
+  decide (r.xsTextPct ≤ b.maxXsTextPct) &&
+  decide (r.borderedBoxes ≤ b.maxBorderedBoxes) &&
+  decide (r.visibleFilterChips ≤ b.maxFilterChips) &&
+  decide (r.maxMetaPerItem ≤ b.maxMetaPerItem) &&
+  decide (r.minRowHeightPx ≥ b.minRowHeightPx) &&
+  decide (r.minBodyLineHeightX100 ≥ b.minBodyLineHeightX100)
+
+def allUiRenderedRoutesValid (b : UiRenderedBudget) (routes : List UiRenderedRouteFact) : Bool :=
+  routes.all (uiRenderedRouteValid b)
+
+theorem allUiRenderedRoutesValid_sound {b : UiRenderedBudget} {routes : List UiRenderedRouteFact}
+    (h : allUiRenderedRoutesValid b routes = true) :
+    ∀ r ∈ routes, uiRenderedRouteValid b r = true := by
+  intro r hr
+  exact List.all_eq_true.mp h r hr
+
+def allRequiredUiRoutesMeasured (required : List String) (routes : List UiRenderedRouteFact) : Bool :=
+  required.all (fun req => routes.any (fun r => r.routePath == req))
+
+theorem allRequiredUiRoutesMeasured_sound {required : List String} {routes : List UiRenderedRouteFact}
+    (h : allRequiredUiRoutesMeasured required routes = true) :
+    ∀ req ∈ required, ∃ r ∈ routes, r.routePath = req := by
+  intro req hreq
+  have hb := List.all_eq_true.mp h req hreq
+  rcases List.any_eq_true.mp hb with ⟨r, hr, hpeq⟩
+  exact ⟨r, hr, beq_iff_eq.mp hpeq⟩
