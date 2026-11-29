@@ -354,3 +354,216 @@ export function ProvidersClient({ data }: { data: unknown }) {
     assert!(rules.contains(&"PROOF_UI_RENDERED_ERGONOMICS"), "rules={rules:?}");
     assert!(rules.contains(&"PROOF_KERNEL_REJECTED"), "rules={rules:?}");
 }
+
+#[test]
+fn visual_entity_media_fidelity_and_global_ui_philosophy_proof_of_life() {
+    use birkin::gate_audit::audit_ui_philosophy_contract;
+    use birkin::models::UiPhilosophyPolicy;
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join(".birkin")).unwrap();
+    fs::create_dir_all(root.join("app/purchases")).unwrap();
+    fs::create_dir_all(root.join("components/features")).unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join("docs/DESIGN_SYSTEM.md"), "# Design System\n").unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"name":"ec-demo","dependencies":{"next":"16.0.0","react":"19.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/purchases/page.tsx"),
+        "import { PurchasesClient } from \"@/components/features/PurchasesClient\";\nexport default function Page() { return <PurchasesClient items={[]} />; }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("components/features/PurchasesClient.tsx"),
+        r#"import { ConsolePage } from "@hauntedfail/sibyl-ui";
+export function PurchasesClient({ items }: { items: Array<{ id: string; title: string; image_url: string | null }> }) {
+  return (
+    <ConsolePage title="Purchases">
+      {items.map((it) => (
+        <div key={it.id}>
+          {it.image_url && <img src={it.image_url} alt={it.title} className="h-20 w-20" />}
+          <span>{it.title}</span>
+        </div>
+      ))}
+    </ConsolePage>
+  );
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. Global policy catches undeclared visual-entity route (/purchases)
+    fs::write(
+        root.join(".birkin/config.yaml"),
+        r#"version: 1
+project:
+  name: ec-demo
+  languages: [typescript]
+orientation:
+  required_docs: [docs/DESIGN_SYSTEM.md]
+verify:
+  commands:
+    - name: verify-ui
+      cmd: "npm run verify:ui"
+      kind: test
+proofs:
+  ui_uniformity:
+    ui_package: "@hauntedfail/sibyl-ui"
+    page_globs: ["app/**/page.tsx"]
+    feature_globs: ["components/features/**/*.tsx"]
+    approved_templates: [ConsolePage]
+"#,
+    )
+    .unwrap();
+    let (undeclared_spec, _) = load_project_spec(root, None).unwrap();
+    let global_findings = audit_ui_philosophy_contract(
+        root,
+        &undeclared_spec,
+        "package.json",
+        &UiPhilosophyPolicy::default(),
+        true,
+        true,
+    );
+    assert!(
+        global_findings.iter().any(|f| f.rule == "UI_VISUAL_ENTITY_UNDECLARED"),
+        "expected UI_VISUAL_ENTITY_UNDECLARED, got {global_findings:?}"
+    );
+
+    // 2. Declare /purchases in visual_entity_routes and supply passing rendered visual telemetry
+    fs::write(
+        root.join(".birkin/config.yaml"),
+        r#"version: 1
+project:
+  name: ec-demo
+  languages: [typescript]
+orientation:
+  required_docs: [docs/DESIGN_SYSTEM.md]
+verify:
+  commands:
+    - name: verify-ui
+      cmd: "npm run verify:ui"
+      kind: test
+proofs:
+  ui_uniformity:
+    ui_package: "@hauntedfail/sibyl-ui"
+    page_globs: ["app/**/page.tsx"]
+    feature_globs: ["components/features/**/*.tsx"]
+    approved_templates: [ConsolePage]
+    visual_entity_routes: ["/purchases"]
+    rendered_audit:
+      report_path: ".birkin/ui-audit-report.json"
+      required_routes: ["/purchases"]
+      min_visual_media_px: 64
+      min_visual_media_items: 1
+      min_media_coverage_pct: 80
+"#,
+    )
+    .unwrap();
+    let (spec, _) = load_project_spec(root, None).unwrap();
+    let clean_global = audit_ui_philosophy_contract(
+        root,
+        &spec,
+        "package.json",
+        &UiPhilosophyPolicy::default(),
+        true,
+        true,
+    );
+    assert!(clean_global.is_empty(), "expected clean global audit, got {clean_global:?}");
+
+    let ui_spec = spec.proofs.ui_uniformity.as_ref().unwrap();
+    let audit_spec = ui_spec.rendered_audit.as_ref().unwrap();
+    let fp = birkin::prove_ui_audit::compute_ui_source_fingerprint(root, &spec, ui_spec, audit_spec);
+    let ok_report = serde_json::json!({
+        "source_fingerprint": fp,
+        "fixture_items": 50,
+        "routes": [{
+            "route": "/purchases",
+            "min_text_contrast_x100": 720,
+            "low_contrast_nodes": 0,
+            "min_surface_contrast_x100": 210,
+            "xs_text_pct": 25,
+            "bordered_boxes": 12,
+            "visible_filter_chips": 6,
+            "max_meta_per_item": 3,
+            "min_row_height_px": 72,
+            "min_body_line_height_x100": 150,
+            "broken_image_count": 0,
+            "visual_media_count": 12,
+            "loaded_image_count": 10,
+            "min_media_width_px": 80,
+            "min_media_height_px": 80,
+            "media_coverage_pct": 100,
+            "text_only_list_lock": false
+        }]
+    });
+    fs::write(
+        root.join(".birkin/ui-audit-report.json"),
+        serde_json::to_string_pretty(&ok_report).unwrap(),
+    )
+    .unwrap();
+    let ok_outcome = run_prove(root, &spec, None, true);
+    assert_eq!(ok_outcome.exit_code, EXIT_PASS, "findings={:?}", ok_outcome.findings);
+    assert!(ok_outcome
+        .theorems_proved
+        .iter()
+        .any(|t| t == "BirkinProof.ui_visual_entity_routes_bind_media"));
+    assert!(ok_outcome
+        .theorems_proved
+        .iter()
+        .any(|t| t == "BirkinProof.ui_audit_zero_broken_images"));
+    assert!(ok_outcome
+        .theorems_proved
+        .iter()
+        .any(|t| t == "BirkinProof.ui_audit_visual_entities_verified"));
+
+    // 3. Negative falsification: collapse component into text-only list + tiny 24px thumbnails + broken image
+    fs::write(
+        root.join("components/features/PurchasesClient.tsx"),
+        r#"import { ConsolePage } from "@hauntedfail/sibyl-ui";
+export function PurchasesClient({ items }: { items: Array<{ id: string; title: string }> }) {
+  return <ConsolePage title="Purchases"><ul>{items.map((it) => <li key={it.id}>{it.title}</li>)}</ul></ConsolePage>;
+}
+"#,
+    )
+    .unwrap();
+    let fp2 = birkin::prove_ui_audit::compute_ui_source_fingerprint(root, &spec, ui_spec, audit_spec);
+    let bad_report = serde_json::json!({
+        "source_fingerprint": fp2,
+        "fixture_items": 50,
+        "routes": [{
+            "route": "/purchases",
+            "min_text_contrast_x100": 720,
+            "low_contrast_nodes": 0,
+            "min_surface_contrast_x100": 210,
+            "xs_text_pct": 25,
+            "bordered_boxes": 12,
+            "visible_filter_chips": 6,
+            "max_meta_per_item": 3,
+            "min_row_height_px": 48,
+            "min_body_line_height_x100": 150,
+            "broken_image_count": 2,
+            "visual_media_count": 1,
+            "loaded_image_count": 0,
+            "min_media_width_px": 24,
+            "min_media_height_px": 24,
+            "media_coverage_pct": 10,
+            "text_only_list_lock": true
+        }]
+    });
+    fs::write(
+        root.join(".birkin/ui-audit-report.json"),
+        serde_json::to_string_pretty(&bad_report).unwrap(),
+    )
+    .unwrap();
+    let bad_outcome = run_prove(root, &spec, None, true);
+    assert_eq!(bad_outcome.exit_code, EXIT_STATIC);
+    let rules: Vec<&str> = bad_outcome.findings.iter().map(|f| f.rule.as_str()).collect();
+    assert!(rules.contains(&"PROOF_UI_VISUAL_ENTITY_TEXT_ONLY"), "rules={rules:?}");
+    assert!(rules.contains(&"PROOF_UI_BROKEN_IMAGE"), "rules={rules:?}");
+    assert!(rules.contains(&"PROOF_UI_VISUAL_ENTITY_MEDIA_DEFICIT"), "rules={rules:?}");
+    assert!(rules.contains(&"PROOF_KERNEL_REJECTED"), "rules={rules:?}");
+}

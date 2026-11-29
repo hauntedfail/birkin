@@ -6,7 +6,8 @@ use crate::glob::{fnmatch_ci, matches_any};
 use crate::models::{Finding, RuntimeGuardsPolicy};
 use crate::project_models::{find_spec_file, ProjectFinding, ProjectSpec};
 pub use crate::surface_audit::{
-    audit_global_public_surface_policy, audit_public_surface_tokens, audit_ui_native_dialogs,
+    audit_global_public_surface_policy, audit_global_ui_philosophy_policy,
+    audit_public_surface_tokens, audit_ui_native_dialogs, audit_ui_philosophy_contract,
     is_public_surface_path,
 };
 use serde_json::{json, Map, Value};
@@ -298,9 +299,11 @@ pub fn audit_gate_integrity(
     }
 
     if let Some(ui_evidence) = detect_web_ui_project(repo_root, spec) {
+        let has_design_doc = has_design_system_doc(repo_root, spec);
+        let has_ui_verify = has_ui_verify_command(spec);
         if find_spec_file(repo_root).is_some()
-            && !has_design_system_doc(repo_root, spec)
-            && !has_ui_verify_command(spec)
+            && !has_design_doc
+            && !has_ui_verify
             && !has_ui_regex_rule(spec)
         {
             let mut details = BTreeMap::new();
@@ -319,6 +322,13 @@ pub fn audit_gate_integrity(
             });
         }
         findings.extend(audit_ui_native_dialogs(repo_root, spec, &ui_evidence));
+        findings.extend(audit_global_ui_philosophy_policy(
+            repo_root,
+            spec,
+            &ui_evidence,
+            has_design_doc,
+            has_ui_verify,
+        ));
     }
 
     findings.extend(audit_global_public_surface_policy(repo_root, spec));

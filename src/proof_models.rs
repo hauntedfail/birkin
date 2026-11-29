@@ -139,6 +139,16 @@ pub struct UiRenderedAuditSpec {
     pub min_body_line_height_x100: u32,
     #[serde(default = "default_min_fixture_items")]
     pub min_fixture_items: u32,
+    #[serde(default)]
+    pub visual_entity_routes: Vec<String>,
+    #[serde(default = "default_min_visual_media_px")]
+    pub min_visual_media_px: u32,
+    #[serde(default = "default_min_visual_media_items")]
+    pub min_visual_media_items: u32,
+    #[serde(default = "default_min_media_coverage_pct")]
+    pub min_media_coverage_pct: u32,
+    #[serde(default = "default_true")]
+    pub require_loaded_images_on_visual_routes: bool,
 }
 
 fn default_min_text_contrast_x100() -> u32 {
@@ -168,6 +178,36 @@ fn default_min_body_line_height_x100() -> u32 {
 fn default_min_fixture_items() -> u32 {
     50
 }
+fn default_min_visual_media_px() -> u32 {
+    64
+}
+fn default_min_visual_media_items() -> u32 {
+    1
+}
+fn default_min_media_coverage_pct() -> u32 {
+    80
+}
+fn default_visual_media_field_markers() -> Vec<String> {
+    vec![
+        "image_url".to_string(),
+        "imageUrl".to_string(),
+        "thumbnail_url".to_string(),
+        "thumbnailUrl".to_string(),
+        "media_url".to_string(),
+        "mediaUrl".to_string(),
+        "poster_url".to_string(),
+        "avatar_url".to_string(),
+    ]
+}
+fn default_visual_media_component_markers() -> Vec<String> {
+    vec![
+        "<img".to_string(),
+        "<ProductMedia".to_string(),
+        "<MediaFrame".to_string(),
+        "<VisualCard".to_string(),
+        "<EntityMedia".to_string(),
+    ]
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -192,6 +232,12 @@ pub struct UiUniformityProofSpec {
     pub forbid_manual_refresh: bool,
     #[serde(default)]
     pub forbid_opacity_dimming: bool,
+    #[serde(default)]
+    pub visual_entity_routes: Vec<String>,
+    #[serde(default = "default_visual_media_field_markers")]
+    pub visual_media_field_markers: Vec<String>,
+    #[serde(default = "default_visual_media_component_markers")]
+    pub visual_media_component_markers: Vec<String>,
     #[serde(default)]
     pub rendered_audit: Option<UiRenderedAuditSpec>,
 }

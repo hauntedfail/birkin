@@ -27,6 +27,7 @@ fn init_git_repo(dir: &Path) {
     run(&["config", "user.name", "Birkin Test"]);
     run(&["config", "user.email", "test@birkin.local"]);
     run(&["config", "commit.gpgsign", "false"]);
+    run(&["config", "core.hooksPath", ".git/hooks"]);
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::write(dir.join("src/app.rs"), "pub fn ok() {}\n").unwrap();
     fs::create_dir_all(dir.join(".birkin")).unwrap();

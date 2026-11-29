@@ -4,7 +4,8 @@
 use crate::config_utils::load_policy;
 use crate::constants::default_hermes_home;
 use crate::glob::matches_any;
-use crate::project_models::{ProjectFinding, ProjectSpec};
+use crate::models::UiPhilosophyPolicy;
+use crate::project_models::{find_spec_file, ProjectFinding, ProjectSpec};
 use regex::Regex;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -312,6 +313,198 @@ pub fn audit_public_surface_tokens(
         }
     }
     findings
+}
+
+fn discover_visual_entity_routes(
+    repo_root: &Path,
+    spec: &ProjectSpec,
+    keywords: &[String],
+) -> Vec<(String, String)> {
+    let lower_kw: Vec<String> = keywords
+        .iter()
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+        .collect();
+    if lower_kw.is_empty() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for (_, rel) in walk_repo_files(repo_root, &spec.project.exclude_globs) {
+        let low = rel.to_ascii_lowercase();
+        let route_opt = if let Some(rest) = low.strip_prefix("app/").or_else(|| low.strip_prefix("src/app/")) {
+            let mut route = None;
+            for suffix in ["/page.tsx", "/page.jsx", "/page.ts", "/page.js"] {
+                if let Some(dir) = rest.strip_suffix(suffix) {
+                    let segs: Vec<&str> = dir
+                        .split('/')
+                        .filter(|s| !s.is_empty() && !(s.starts_with('(') && s.ends_with(')')))
+                        .collect();
+                    if !segs.is_empty() {
+                        route = Some(format!("/{}", segs.join("/")));
+                    }
+                }
+            }
+            route
+        } else {
+            None
+        };
+        if let Some(route) = route_opt {
+            if route
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .any(|seg| lower_kw.iter().any(|kw| seg.contains(kw.as_str())))
+            {
+                found.push((route, rel));
+            }
+        }
+    }
+    found.sort();
+    found.dedup_by(|a, b| a.0 == b.0);
+    found
+}
+
+/// Built-in global UI philosophy audit enforced across every Web/UI repository.
+pub fn audit_ui_philosophy_contract(
+    repo_root: &Path,
+    spec: &ProjectSpec,
+    ui_evidence: &str,
+    policy: &UiPhilosophyPolicy,
+    has_design_doc: bool,
+    has_ui_verify: bool,
+) -> Vec<ProjectFinding> {
+    if !policy.enforce_global_ui_philosophy || find_spec_file(repo_root).is_none() {
+        return Vec::new();
+    }
+    let mut findings = Vec::new();
+    if policy.require_design_system_spec && !has_design_doc {
+        let mut details = BTreeMap::new();
+        details.insert("detected_via".into(), json!(ui_evidence));
+        findings.push(ProjectFinding {
+            rule: "UI_PHILOSOPHY_DESIGN_DOC_MISSING".into(),
+            category: "admission".into(),
+            severity: "error".into(),
+            file: Some(".birkin/config.yaml".into()),
+            line: None,
+            message: format!(
+                "Global UI philosophy requires a design-system spec doc (e.g. docs/DESIGN_SYSTEM.md) for Web/UI repository ({ui_evidence})."
+            ),
+            remediation: "Add docs/DESIGN_SYSTEM.md and register it under orientation.required_docs in .birkin/config.yaml.".into(),
+            details,
+        });
+    }
+    if policy.require_browser_ui_verify && !has_ui_verify {
+        let mut details = BTreeMap::new();
+        details.insert("detected_via".into(), json!(ui_evidence));
+        findings.push(ProjectFinding {
+            rule: "UI_PHILOSOPHY_BROWSER_VERIFY_MISSING".into(),
+            category: "admission".into(),
+            severity: "error".into(),
+            file: Some(".birkin/config.yaml".into()),
+            line: None,
+            message: format!(
+                "Global UI philosophy requires a UI/browser verification command in verify.commands for Web/UI repository ({ui_evidence})."
+            ),
+            remediation: "Add a real-browser or design verification command (e.g. `npm run verify:ui` / `npm run verify:design`) to verify.commands.".into(),
+            details,
+        });
+    }
+    if policy.require_visual_entity_media_declarations {
+        let discovered =
+            discover_visual_entity_routes(repo_root, spec, &policy.visual_entity_route_keywords);
+        if !discovered.is_empty() {
+            let mut declared: Vec<String> = Vec::new();
+            if let Some(ref ui) = spec.proofs.ui_uniformity {
+                declared.extend(ui.visual_entity_routes.iter().cloned());
+                if let Some(ref ra) = ui.rendered_audit {
+                    declared.extend(ra.visual_entity_routes.iter().cloned());
+                }
+            }
+            for (route, page_rel) in discovered {
+                if !declared.iter().any(|d| d == &route) {
+                    let mut details = BTreeMap::new();
+                    details.insert("route".into(), json!(route));
+                    details.insert("page".into(), json!(page_rel));
+                    findings.push(ProjectFinding {
+                        rule: "UI_VISUAL_ENTITY_UNDECLARED".into(),
+                        category: "admission".into(),
+                        severity: "error".into(),
+                        file: Some(page_rel),
+                        line: Some(1),
+                        message: format!(
+                            "Visual-entity route '{route}' is not declared under proofs.ui_uniformity.visual_entity_routes; visual/commerce surfaces cannot bypass media-fidelity proofs."
+                        ),
+                        remediation: format!(
+                            "Declare '{route}' in proofs.ui_uniformity.visual_entity_routes and prove visual media rendering (>= {}px) via `birkin prove`.",
+                            policy.min_visual_media_px
+                        ),
+                        details,
+                    });
+                }
+            }
+        }
+    }
+    if let Some(ref ui) = spec.proofs.ui_uniformity {
+        if let Some(ref ra) = ui.rendered_audit {
+            if ra.min_visual_media_px < policy.min_visual_media_px {
+                findings.push(ProjectFinding {
+                    rule: "UI_VISUAL_MEDIA_FLOOR_WEAKENED".into(),
+                    category: "admission".into(),
+                    severity: "error".into(),
+                    file: Some(".birkin/config.yaml".into()),
+                    line: None,
+                    message: format!(
+                        "rendered_audit.min_visual_media_px ({}) is below global Birkin UI philosophy floor ({}px).",
+                        ra.min_visual_media_px, policy.min_visual_media_px
+                    ),
+                    remediation: format!(
+                        "Raise proofs.ui_uniformity.rendered_audit.min_visual_media_px to at least {}px.",
+                        policy.min_visual_media_px
+                    ),
+                    details: BTreeMap::new(),
+                });
+            }
+        }
+    }
+    findings
+}
+
+/// Loads global `birkin-policy.yaml` and runs `audit_ui_philosophy_contract` fail-closed.
+pub fn audit_global_ui_philosophy_policy(
+    repo_root: &Path,
+    spec: &ProjectSpec,
+    ui_evidence: &str,
+    has_design_doc: bool,
+    has_ui_verify: bool,
+) -> Vec<ProjectFinding> {
+    let policy_path = env::var("BIRKIN_POLICY_PATH")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_hermes_home().join("birkin-policy.yaml"));
+    if !policy_path.is_file() {
+        return Vec::new();
+    }
+    match load_policy(&policy_path) {
+        Ok(policy) => audit_ui_philosophy_contract(
+            repo_root,
+            spec,
+            ui_evidence,
+            &policy.ui_philosophy,
+            has_design_doc,
+            has_ui_verify,
+        ),
+        Err(err) => vec![ProjectFinding {
+            rule: "UI_PHILOSOPHY_POLICY_INVALID".into(),
+            category: "admission".into(),
+            severity: "error".into(),
+            file: Some(policy_path.to_string_lossy().into_owned()),
+            line: None,
+            message: format!("Fail-closed: could not load global Birkin UI philosophy policy ({err})."),
+            remediation: "Fix invalid YAML or schema keys in global birkin-policy.yaml.".into(),
+            details: BTreeMap::new(),
+        }],
+    }
 }
 
 /// Loads global `birkin-policy.yaml` and runs `audit_public_surface_tokens` fail-closed.

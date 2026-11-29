@@ -362,6 +362,19 @@ proofs:
         - BirkinSpec.evalBlocker_rejected_nonempty
         - BirkinSpec.evalCutover_admitted_eq
         - BirkinSpec.evalCutover_rejected_nonempty
+        - BirkinSpec.visualEntityAdmitted_rejects_unbound_source
+        - BirkinSpec.visualEntityAdmitted_rejects_text_only_lock
+        - BirkinSpec.visualEntityAdmitted_rejects_broken_images
+        - BirkinSpec.visualEntityAdmitted_rejects_undersized_media
+        - BirkinSpec.visualEntityAdmitted_sound
+        - BirkinSpec.uiPhilosophyAdmitted_rejects_missing_design_system
+        - BirkinSpec.uiPhilosophyAdmitted_rejects_missing_browser_verify
+        - BirkinSpec.uiPhilosophyAdmitted_rejects_missing_rendered_audit
+        - BirkinSpec.uiPhilosophyAdmitted_rejects_native_dialogs
+        - BirkinSpec.uiPhilosophyAdmitted_rejects_manual_refresh
+        - BirkinSpec.uiPhilosophyAdmitted_rejects_undeclared_visual_routes
+        - BirkinSpec.uiPhilosophyAdmitted_rejects_failed_visual_routes
+        - BirkinSpec.uiPhilosophyAdmitted_sound
 
 workflow:
   enabled_contracts:

@@ -198,6 +198,57 @@ pub struct RuntimeGuardsPolicy {
     pub forbid_public_surface_tokens: Vec<String>,
 }
 
+fn default_visual_entity_route_keywords() -> Vec<String> {
+    vec![
+        "purchase".to_string(),
+        "wishlist".to_string(),
+        "order".to_string(),
+        "product".to_string(),
+        "catalog".to_string(),
+        "shop".to_string(),
+        "store".to_string(),
+        "gallery".to_string(),
+        "media".to_string(),
+    ]
+}
+
+fn default_min_visual_media_px() -> u32 {
+    64
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UiPhilosophyPolicy {
+    #[serde(default = "default_true")]
+    pub enforce_global_ui_philosophy: bool,
+    #[serde(default = "default_true")]
+    pub require_design_system_spec: bool,
+    #[serde(default = "default_true")]
+    pub require_browser_ui_verify: bool,
+    #[serde(default = "default_true")]
+    pub forbid_native_dialogs: bool,
+    #[serde(default = "default_true")]
+    pub require_visual_entity_media_declarations: bool,
+    #[serde(default = "default_visual_entity_route_keywords")]
+    pub visual_entity_route_keywords: Vec<String>,
+    #[serde(default = "default_min_visual_media_px")]
+    pub min_visual_media_px: u32,
+}
+
+impl Default for UiPhilosophyPolicy {
+    fn default() -> Self {
+        Self {
+            enforce_global_ui_philosophy: true,
+            require_design_system_spec: true,
+            require_browser_ui_verify: true,
+            forbid_native_dialogs: true,
+            require_visual_entity_media_declarations: true,
+            visual_entity_route_keywords: default_visual_entity_route_keywords(),
+            min_visual_media_px: default_min_visual_media_px(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimePolicy {
@@ -217,6 +268,8 @@ pub struct RuntimePolicy {
     pub skills_invariants: SkillsInvariantsPolicy,
     #[serde(default)]
     pub runtime_guards: RuntimeGuardsPolicy,
+    #[serde(default)]
+    pub ui_philosophy: UiPhilosophyPolicy,
 }
 
 impl Default for RuntimePolicy {
@@ -230,6 +283,7 @@ impl Default for RuntimePolicy {
             drift_invariants: DriftInvariantsPolicy::default(),
             skills_invariants: SkillsInvariantsPolicy::default(),
             runtime_guards: RuntimeGuardsPolicy::default(),
+            ui_philosophy: UiPhilosophyPolicy::default(),
         }
     }
 }

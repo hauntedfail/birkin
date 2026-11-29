@@ -28,6 +28,14 @@ pub struct CodeViolationFact {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisualEntityBindingFact {
+    pub route_path: String,
+    pub page_path: String,
+    pub binds_media_field: bool,
+    pub renders_media_element: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct UiUniformityFacts {
     pub approved_templates: Vec<String>,
@@ -38,6 +46,7 @@ pub struct UiUniformityFacts {
     pub forbidden_badge_tone_hits: Vec<CodeViolationFact>,
     pub check_opacity_dimming: bool,
     pub opacity_dimming_hits: Vec<CodeViolationFact>,
+    pub visual_entity_bindings: Vec<VisualEntityBindingFact>,
     pub rendered_audit: Option<UiRenderedAuditFacts>,
 }
 
@@ -108,6 +117,31 @@ pub(crate) fn collect_reachable_ts_files(
         out.push((rel, content));
     }
     out
+}
+
+fn page_rel_to_route_path(rel: &str) -> Option<String> {
+    let norm = rel.replace('\\', "/");
+    for prefix in ["app/", "src/app/"] {
+        if let Some(rest) = norm.strip_prefix(prefix) {
+            if rest == "page.tsx" || rest == "page.jsx" || rest == "page.ts" || rest == "page.js" {
+                return Some("/".into());
+            }
+            for suffix in ["/page.tsx", "/page.jsx", "/page.ts", "/page.js"] {
+                if let Some(dir) = rest.strip_suffix(suffix) {
+                    let segs: Vec<&str> = dir
+                        .split('/')
+                        .filter(|s| !s.is_empty() && !(s.starts_with('(') && s.ends_with(')')))
+                        .collect();
+                    return Some(if segs.is_empty() {
+                        "/".into()
+                    } else {
+                        format!("/{}", segs.join("/"))
+                    });
+                }
+            }
+        }
+    }
+    None
 }
 
 fn find_template_in_sources(sources: &[(String, String)], approved: &[String]) -> Option<String> {
@@ -326,6 +360,72 @@ pub fn extract_ui_uniformity_facts(
         }
     }
 
+    if !ui.visual_entity_routes.is_empty() {
+        let mut route_to_page: BTreeMap<String, String> = BTreeMap::new();
+        for (rel, _) in &rel_files {
+            if !ui.page_globs.is_empty() && matches_any(rel, &ui.page_globs) {
+                if let Some(route) = page_rel_to_route_path(rel) {
+                    route_to_page.insert(route, rel.clone());
+                }
+            }
+        }
+        for route in &ui.visual_entity_routes {
+            if let Some(page_rel) = route_to_page.get(route) {
+                let reachable =
+                    collect_reachable_ts_files(page_rel, &resolved_root, go_mod.as_deref(), 4);
+                let binds_media = reachable.iter().any(|(_, src)| {
+                    ui.visual_media_field_markers
+                        .iter()
+                        .any(|m| !m.is_empty() && src.contains(m.as_str()))
+                });
+                let renders_media = reachable.iter().any(|(_, src)| {
+                    ui.visual_media_component_markers
+                        .iter()
+                        .any(|m| !m.is_empty() && src.contains(m.as_str()))
+                });
+                if !binds_media || !renders_media {
+                    findings.push(ProjectFinding {
+                        rule: "PROOF_UI_VISUAL_ENTITY_TEXT_ONLY".into(),
+                        category: "proof".into(),
+                        severity: "error".into(),
+                        file: Some(page_rel.clone()),
+                        line: Some(1),
+                        message: format!(
+                            "Visual-entity route '{route}' ({page_rel}) fails visual media binding (binds_media_field={binds_media}, renders_media_element={renders_media}); visual entities must not be locked into text-only lists."
+                        ),
+                        remediation: "Wire a visual media field (e.g. image_url) and render a dedicated visual product/media component (<img / <ProductMedia / <MediaFrame) on this route.".into(),
+                        details: BTreeMap::new(),
+                    });
+                }
+                facts.visual_entity_bindings.push(VisualEntityBindingFact {
+                    route_path: route.clone(),
+                    page_path: page_rel.clone(),
+                    binds_media_field: binds_media,
+                    renders_media_element: renders_media,
+                });
+            } else {
+                findings.push(ProjectFinding {
+                    rule: "PROOF_UI_VISUAL_ENTITY_ROUTE_MISSING".into(),
+                    category: "proof".into(),
+                    severity: "error".into(),
+                    file: Some(".birkin/config.yaml".into()),
+                    line: None,
+                    message: format!(
+                        "Declared visual_entity_route '{route}' did not resolve to any page matching page_globs."
+                    ),
+                    remediation: "Ensure the visual-entity route matches an existing page under app/**/page.tsx.".into(),
+                    details: BTreeMap::new(),
+                });
+                facts.visual_entity_bindings.push(VisualEntityBindingFact {
+                    route_path: route.clone(),
+                    page_path: String::new(),
+                    binds_media_field: false,
+                    renders_media_element: false,
+                });
+            }
+        }
+    }
+
     if let Some(ref audit_spec) = ui.rendered_audit {
         let (audit_facts, audit_findings) =
             extract_ui_rendered_audit_facts(&resolved_root, spec, ui, audit_spec);
@@ -414,6 +514,30 @@ pub fn emit_ui_uniformity_lean(
             "theorem ui_no_opacity_contrast_dimming : uiOpacityDimmingHits = [] :=\n  noViolationsBool_sound (by decide)\n",
         );
         theorems.push("BirkinProof.ui_no_opacity_contrast_dimming".into());
+    }
+
+    if !facts.visual_entity_bindings.is_empty() {
+        let bindings: Vec<String> = facts
+            .visual_entity_bindings
+            .iter()
+            .map(|b| {
+                format!(
+                    "{{ routePath := {}, pagePath := {}, bindsMediaField := {}, rendersMediaElement := {} }}",
+                    escape_lean_str(&b.route_path),
+                    escape_lean_str(&b.page_path),
+                    b.binds_media_field,
+                    b.renders_media_element,
+                )
+            })
+            .collect();
+        out.push_str(&format!(
+            "def uiVisualEntityBindings : List UiVisualEntityBindingFact := [{}]\n",
+            bindings.join(", ")
+        ));
+        out.push_str(
+            "theorem ui_visual_entity_routes_bind_media : ∀ b ∈ uiVisualEntityBindings, uiVisualBindingValid b = true :=\n  allUiVisualBindingsValid_sound (by decide)\n",
+        );
+        theorems.push("BirkinProof.ui_visual_entity_routes_bind_media".into());
     }
 
     if let Some(ref audit) = facts.rendered_audit {

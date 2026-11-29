@@ -61,3 +61,23 @@ runtime_guards:
     - "sfltool*"
   # Optional internal host aliases forbidden in user-facing UI/public files via pre-tool guards.
   forbid_public_surface_tokens: []
+
+ui_philosophy:
+  # Enforce the owner's unified UI philosophy across every Web/UI repository automatically.
+  enforce_global_ui_philosophy: true
+  require_design_system_spec: true
+  require_browser_ui_verify: true
+  forbid_native_dialogs: true
+  # Fail closed if commerce/product/catalog/media routes omit visual-entity media proofs.
+  require_visual_entity_media_declarations: true
+  visual_entity_route_keywords:
+    - "purchase"
+    - "wishlist"
+    - "order"
+    - "product"
+    - "catalog"
+    - "shop"
+    - "store"
+    - "gallery"
+    - "media"
+  min_visual_media_px: 64

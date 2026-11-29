@@ -429,7 +429,74 @@ structure UiRenderedRouteFact where
   maxMetaPerItem : Nat
   minRowHeightPx : Nat
   minBodyLineHeightX100 : Nat
+  brokenImageCount : Nat
+  visualMediaCount : Nat
+  loadedImageCount : Nat
+  minMediaWidthPx : Nat
+  minMediaHeightPx : Nat
+  mediaCoveragePct : Nat
+  textOnlyListLock : Bool
   deriving DecidableEq, Repr
+
+structure UiVisualEntityBindingFact where
+  routePath : String
+  pagePath : String
+  bindsMediaField : Bool
+  rendersMediaElement : Bool
+  deriving DecidableEq, Repr
+
+def uiVisualBindingValid (b : UiVisualEntityBindingFact) : Bool :=
+  b.bindsMediaField && b.rendersMediaElement
+
+def allUiVisualBindingsValid (bs : List UiVisualEntityBindingFact) : Bool :=
+  bs.all uiVisualBindingValid
+
+theorem allUiVisualBindingsValid_sound {bs : List UiVisualEntityBindingFact}
+    (h : allUiVisualBindingsValid bs = true) :
+    ∀ b ∈ bs, uiVisualBindingValid b = true := by
+  intro b hb
+  exact List.all_eq_true.mp h b hb
+
+structure UiVisualMediaBudget where
+  minVisualMediaItems : Nat
+  minMediaWidthPx : Nat
+  minMediaHeightPx : Nat
+  minMediaCoveragePct : Nat
+  requireLoadedImages : Bool
+  deriving DecidableEq, Repr
+
+def uiVisualEntityRouteValid (vb : UiVisualMediaBudget) (r : UiRenderedRouteFact) : Bool :=
+  (!r.textOnlyListLock) &&
+  decide (r.brokenImageCount = 0) &&
+  decide (r.visualMediaCount ≥ vb.minVisualMediaItems) &&
+  decide (r.minMediaWidthPx ≥ vb.minMediaWidthPx) &&
+  decide (r.minMediaHeightPx ≥ vb.minMediaHeightPx) &&
+  decide (r.mediaCoveragePct ≥ vb.minMediaCoveragePct) &&
+  (!vb.requireLoadedImages || decide (r.loadedImageCount > 0))
+
+def allUiRoutesZeroBrokenImages (routes : List UiRenderedRouteFact) : Bool :=
+  routes.all (fun r => decide (r.brokenImageCount = 0))
+
+theorem allUiRoutesZeroBrokenImages_sound {routes : List UiRenderedRouteFact}
+    (h : allUiRoutesZeroBrokenImages routes = true) :
+    ∀ r ∈ routes, r.brokenImageCount = 0 := by
+  intro r hr
+  exact of_decide_eq_true (List.all_eq_true.mp h r hr)
+
+def allVisualEntityRoutesValid (vb : UiVisualMediaBudget)
+    (visualRoutes : List String) (routes : List UiRenderedRouteFact) : Bool :=
+  visualRoutes.all (fun vr =>
+    routes.any (fun r => r.routePath == vr && uiVisualEntityRouteValid vb r))
+
+theorem allVisualEntityRoutesValid_sound {vb : UiVisualMediaBudget}
+    {visualRoutes : List String} {routes : List UiRenderedRouteFact}
+    (h : allVisualEntityRoutesValid vb visualRoutes routes = true) :
+    ∀ vr ∈ visualRoutes, ∃ r ∈ routes, r.routePath = vr ∧ uiVisualEntityRouteValid vb r = true := by
+  intro vr hvr
+  have hb := List.all_eq_true.mp h vr hvr
+  rcases List.any_eq_true.mp hb with ⟨r, hr, hcond⟩
+  have hc := Bool.and_eq_true _ _ |>.mp hcond
+  exact ⟨r, hr, beq_iff_eq.mp hc.1, hc.2⟩
 
 def uiRenderedRouteValid (b : UiRenderedBudget) (r : UiRenderedRouteFact) : Bool :=
   decide (r.minTextContrastX100 ≥ b.minTextContrastX100) &&

@@ -29,6 +29,20 @@ pub struct UiRenderedRouteReport {
     pub max_meta_per_item: u32,
     pub min_row_height_px: u32,
     pub min_body_line_height_x100: u32,
+    #[serde(default)]
+    pub broken_image_count: u32,
+    #[serde(default)]
+    pub visual_media_count: u32,
+    #[serde(default)]
+    pub loaded_image_count: u32,
+    #[serde(default)]
+    pub min_media_width_px: u32,
+    #[serde(default)]
+    pub min_media_height_px: u32,
+    #[serde(default)]
+    pub media_coverage_pct: u32,
+    #[serde(default)]
+    pub text_only_list_lock: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -41,6 +55,7 @@ pub struct UiRenderedAuditReport {
 #[derive(Debug, Clone)]
 pub struct UiRenderedAuditFacts {
     pub spec: UiRenderedAuditSpec,
+    pub visual_entity_routes: Vec<String>,
     pub expected_fingerprint: String,
     pub reported_fingerprint: String,
     pub fixture_items: u32,
@@ -57,15 +72,17 @@ pub fn compute_ui_source_fingerprint(
     ui: &UiUniformityProofSpec,
     audit: &UiRenderedAuditSpec,
 ) -> String {
+    let resolved_root =
+        fs::canonicalize(resolved_root).unwrap_or_else(|_| resolved_root.to_path_buf());
     let mut globs: Vec<String> = Vec::new();
     globs.extend(ui.page_globs.iter().cloned());
     globs.extend(ui.feature_globs.iter().cloned());
     globs.extend(audit.fingerprint_globs.iter().cloned());
 
-    let targets = collect_target_files(resolved_root, spec, None);
+    let targets = collect_target_files(&resolved_root, spec, None);
     let mut entries: Vec<(String, std::path::PathBuf)> = Vec::new();
     for abs in targets {
-        let Some(rel) = rel_posix(&abs, resolved_root) else {
+        let Some(rel) = rel_posix(&abs, &resolved_root) else {
             continue;
         };
         if !globs.is_empty() && matches_any(&rel, &globs) {
@@ -94,6 +111,12 @@ pub fn extract_ui_rendered_audit_facts(
     audit: &UiRenderedAuditSpec,
 ) -> (UiRenderedAuditFacts, Vec<ProjectFinding>) {
     let expected_fp = compute_ui_source_fingerprint(resolved_root, spec, ui, audit);
+    let mut visual_routes: Vec<String> = Vec::new();
+    for r in ui.visual_entity_routes.iter().chain(audit.visual_entity_routes.iter()) {
+        if !visual_routes.contains(r) {
+            visual_routes.push(r.clone());
+        }
+    }
     let report_abs = resolved_root.join(&audit.report_path);
     let mut findings: Vec<ProjectFinding> = Vec::new();
 
@@ -116,6 +139,7 @@ pub fn extract_ui_rendered_audit_facts(
             return (
                 UiRenderedAuditFacts {
                     spec: audit.clone(),
+                    visual_entity_routes: visual_routes,
                     expected_fingerprint: expected_fp,
                     reported_fingerprint: String::new(),
                     fixture_items: 0,
@@ -145,6 +169,7 @@ pub fn extract_ui_rendered_audit_facts(
             return (
                 UiRenderedAuditFacts {
                     spec: audit.clone(),
+                    visual_entity_routes: visual_routes,
                     expected_fingerprint: expected_fp,
                     reported_fingerprint: String::new(),
                     fixture_items: 0,
@@ -268,11 +293,95 @@ pub fn extract_ui_rendered_audit_facts(
                 details: BTreeMap::new(),
             });
         }
+        if r.broken_image_count > 0 {
+            findings.push(ProjectFinding {
+                rule: "PROOF_UI_BROKEN_IMAGE".into(),
+                category: "proof".into(),
+                severity: "error".into(),
+                file: Some(audit.report_path.clone()),
+                line: None,
+                message: format!(
+                    "Route '{}' rendered {} broken image(s).",
+                    r.route, r.broken_image_count
+                ),
+                remediation: "Fix invalid/unreachable image URLs or handle image load errors cleanly with valid product media.".into(),
+                details: BTreeMap::new(),
+            });
+        }
+    }
+
+    for vr in &visual_routes {
+        match parsed.routes.iter().find(|r| &r.route == vr) {
+            None => {
+                findings.push(ProjectFinding {
+                    rule: "PROOF_UI_VISUAL_ENTITY_MEDIA_DEFICIT".into(),
+                    category: "proof".into(),
+                    severity: "error".into(),
+                    file: Some(audit.report_path.clone()),
+                    line: None,
+                    message: format!(
+                        "Visual-entity route '{vr}' is missing from rendered UI audit report '{}'.",
+                        audit.report_path
+                    ),
+                    remediation: "Measure visual-entity media telemetry on every declared visual_entity_route in `npm run verify:ui`.".into(),
+                    details: BTreeMap::new(),
+                });
+            }
+            Some(r) => {
+                let mut verrs: Vec<String> = Vec::new();
+                if r.text_only_list_lock {
+                    verrs.push("locked to text-only list view".into());
+                }
+                if r.visual_media_count < audit.min_visual_media_items {
+                    verrs.push(format!(
+                        "{} visual media frames (min {})",
+                        r.visual_media_count, audit.min_visual_media_items
+                    ));
+                }
+                if r.min_media_width_px < audit.min_visual_media_px
+                    || r.min_media_height_px < audit.min_visual_media_px
+                {
+                    verrs.push(format!(
+                        "media frame {}x{}px (min {}x{}px)",
+                        r.min_media_width_px,
+                        r.min_media_height_px,
+                        audit.min_visual_media_px,
+                        audit.min_visual_media_px
+                    ));
+                }
+                if r.media_coverage_pct < audit.min_media_coverage_pct {
+                    verrs.push(format!(
+                        "media coverage {}% (min {}%)",
+                        r.media_coverage_pct, audit.min_media_coverage_pct
+                    ));
+                }
+                if audit.require_loaded_images_on_visual_routes && r.loaded_image_count == 0 {
+                    verrs.push("0 loaded product images (naturalWidth > 0 required)".into());
+                }
+                if !verrs.is_empty() {
+                    findings.push(ProjectFinding {
+                        rule: "PROOF_UI_VISUAL_ENTITY_MEDIA_DEFICIT".into(),
+                        category: "proof".into(),
+                        severity: "error".into(),
+                        file: Some(audit.report_path.clone()),
+                        line: None,
+                        message: format!(
+                            "Visual-entity route '{}' violated visual-first media fidelity proof: {}.",
+                            r.route,
+                            verrs.join("; ")
+                        ),
+                        remediation: "Render real visual product/media cards or thumbnails (>=64px) by default on visual-entity routes instead of text-only list rows.".into(),
+                        details: BTreeMap::new(),
+                    });
+                }
+            }
+        }
     }
 
     (
         UiRenderedAuditFacts {
             spec: audit.clone(),
+            visual_entity_routes: visual_routes,
             expected_fingerprint: expected_fp,
             reported_fingerprint: parsed.source_fingerprint,
             fixture_items: parsed.fixture_items,
@@ -331,7 +440,7 @@ pub fn emit_ui_rendered_audit_lean(
         .iter()
         .map(|r| {
             format!(
-                "{{ routePath := {}, minTextContrastX100 := {}, lowContrastNodes := {}, minSurfaceContrastX100 := {}, xsTextPct := {}, borderedBoxes := {}, visibleFilterChips := {}, maxMetaPerItem := {}, minRowHeightPx := {}, minBodyLineHeightX100 := {} }}",
+                "{{ routePath := {}, minTextContrastX100 := {}, lowContrastNodes := {}, minSurfaceContrastX100 := {}, xsTextPct := {}, borderedBoxes := {}, visibleFilterChips := {}, maxMetaPerItem := {}, minRowHeightPx := {}, minBodyLineHeightX100 := {}, brokenImageCount := {}, visualMediaCount := {}, loadedImageCount := {}, minMediaWidthPx := {}, minMediaHeightPx := {}, mediaCoveragePct := {}, textOnlyListLock := {} }}",
                 escape_lean_str(&r.route),
                 r.min_text_contrast_x100,
                 r.low_contrast_nodes,
@@ -342,6 +451,13 @@ pub fn emit_ui_rendered_audit_lean(
                 r.max_meta_per_item,
                 r.min_row_height_px,
                 r.min_body_line_height_x100,
+                r.broken_image_count,
+                r.visual_media_count,
+                r.loaded_image_count,
+                r.min_media_width_px,
+                r.min_media_height_px,
+                r.media_coverage_pct,
+                r.text_only_list_lock,
             )
         })
         .collect();
@@ -358,4 +474,28 @@ pub fn emit_ui_rendered_audit_lean(
         "theorem ui_audit_rendered_ergonomics_sound : ∀ r ∈ uiRenderedRoutes, uiRenderedRouteValid uiRenderedBudget r = true :=\n  allUiRenderedRoutesValid_sound (by decide)\n",
     );
     theorems.push("BirkinProof.ui_audit_rendered_ergonomics_sound".into());
+
+    out.push_str(
+        "theorem ui_audit_zero_broken_images : ∀ r ∈ uiRenderedRoutes, r.brokenImageCount = 0 :=\n  allUiRoutesZeroBrokenImages_sound (by decide)\n",
+    );
+    theorems.push("BirkinProof.ui_audit_zero_broken_images".into());
+
+    if !audit.visual_entity_routes.is_empty() {
+        out.push_str(&format!(
+            "def uiVisualMediaBudget : UiVisualMediaBudget := {{\n  minVisualMediaItems := {},\n  minMediaWidthPx := {},\n  minMediaHeightPx := {},\n  minMediaCoveragePct := {},\n  requireLoadedImages := {}\n}}\n",
+            b.min_visual_media_items,
+            b.min_visual_media_px,
+            b.min_visual_media_px,
+            b.min_media_coverage_pct,
+            b.require_loaded_images_on_visual_routes,
+        ));
+        out.push_str(&format!(
+            "def uiVisualEntityRoutes : List String := {}\n",
+            lean_str_list(&audit.visual_entity_routes)
+        ));
+        out.push_str(
+            "theorem ui_audit_visual_entities_verified : ∀ vr ∈ uiVisualEntityRoutes, ∃ r ∈ uiRenderedRoutes, r.routePath = vr ∧ uiVisualEntityRouteValid uiVisualMediaBudget r = true :=\n  allVisualEntityRoutesValid_sound (by decide)\n",
+        );
+        theorems.push("BirkinProof.ui_audit_visual_entities_verified".into());
+    }
 }
