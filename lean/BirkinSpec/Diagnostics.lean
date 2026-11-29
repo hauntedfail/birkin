@@ -12,6 +12,7 @@ import BirkinSpec.ScopeContract
 import BirkinSpec.AuthorityContract
 import BirkinSpec.StageAdmission
 import BirkinSpec.ReviewClosure
+import BirkinSpec.OpsAdmission
 
 namespace BirkinSpec
 
@@ -229,5 +230,83 @@ theorem evalReviewClosure_admitted_eq (requestReReview : Bool) (items : List Can
     (evalReviewClosure requestReReview items).admitted =
       (if requestReReview then canRequestReReview items else reviewClosureValid items) :=
   finalizeVerdict_admitted _ _ _
+
+/-! ## 6. Operational Blocker & Cutover Admission Diagnostics -/
+
+def evalBlocker (ev : BlockerEvidence) : Verdict :=
+  let ok := blockerAdmitted ev
+  let r1 :=
+    if ev.observedPremises == 0 then
+      ["[BLOCKER_NO_OBSERVED_PREMISES] Escalation requires at least one machine-observed premise"]
+    else []
+  let r2 :=
+    if ev.unverifiedAssumptions > 0 then
+      [s!"[BLOCKER_UNVERIFIED_ASSUMPTION] {ev.unverifiedAssumptions} unverified assumption(s) block escalation"]
+    else []
+  let r3 :=
+    if ev.remainingAuthorizedPaths > 0 then
+      [s!"[BLOCKER_PATHS_UNEXHAUSTED] {ev.remainingAuthorizedPaths} authorized remediation path(s) remain unexhausted"]
+    else []
+  let r4 :=
+    if ev.kind == .serviceReload && !ev.unitInspected then
+      ["[BLOCKER_UNIT_UNINSPECTED] Service unit definition must be inspected before claiming a reload blocker"]
+    else []
+  let r5 :=
+    if ev.kind == .serviceReload && !ev.processOwnerInspected then
+      ["[BLOCKER_OWNER_UNINSPECTED] Live process owner must be inspected before claiming a reload blocker"]
+    else []
+  let r6 :=
+    if ev.kind == .serviceReload && selfReloadAvailable ev then
+      ["[BLOCKER_SELF_RELOAD_AVAILABLE] Self-service reload path is available (caller-owned auto-restart, passwordless sudo, or user unit); do not escalate to owner"]
+    else []
+  finalizeVerdict ok (r1 ++ r2 ++ r3 ++ r4 ++ r5 ++ r6) "Blocker failed BirkinSpec.blockerAdmitted"
+
+theorem evalBlocker_admitted_eq (ev : BlockerEvidence) :
+    (evalBlocker ev).admitted = blockerAdmitted ev :=
+  finalizeVerdict_admitted _ _ _
+
+theorem evalBlocker_rejected_nonempty {ev : BlockerEvidence} (h : blockerAdmitted ev = false) :
+    (evalBlocker ev).reasons ≠ [] := by
+  unfold evalBlocker
+  rw [h]
+  exact finalizeVerdict_rejected_nonempty _ _
+
+def evalCutover (ev : CutoverEvidence) : Verdict :=
+  let ok := cutoverAdmitted ev
+  let r1 :=
+    if !ev.configValid then
+      ["[CUTOVER_CONFIG_INVALID] Service configuration validation failed or was not run"]
+    else []
+  let r2 :=
+    if !ev.serviceActive then
+      ["[CUTOVER_SERVICE_INACTIVE] Target service is not active and running"]
+    else []
+  let r3 :=
+    if !ev.configReloaded then
+      ["[CUTOVER_STALE_CONFIG] Running service predates on-disk config modification (reload required)"]
+    else []
+  let r4 :=
+    if !ev.originHealthy then
+      ["[CUTOVER_ORIGIN_UNHEALTHY] Direct origin health probe failed or was not verified"]
+    else []
+  let r5 :=
+    if !ev.edgeProbeOk then
+      ["[CUTOVER_EDGE_PROBE_FAILED] Public edge probe failed"]
+    else []
+  let r6 :=
+    if ev.edgeAuthRedirectOnly && (!ev.configReloaded || !ev.originHealthy) then
+      ["[CUTOVER_EDGE_REDIRECT_ONLY] Edge auth redirect (302) intercepts before origin and does not prove reload or origin health"]
+    else []
+  finalizeVerdict ok (r1 ++ r2 ++ r3 ++ r4 ++ r5 ++ r6) "Cutover failed BirkinSpec.cutoverAdmitted"
+
+theorem evalCutover_admitted_eq (ev : CutoverEvidence) :
+    (evalCutover ev).admitted = cutoverAdmitted ev :=
+  finalizeVerdict_admitted _ _ _
+
+theorem evalCutover_rejected_nonempty {ev : CutoverEvidence} (h : cutoverAdmitted ev = false) :
+    (evalCutover ev).reasons ≠ [] := by
+  unfold evalCutover
+  rw [h]
+  exact finalizeVerdict_rejected_nonempty _ _
 
 end BirkinSpec

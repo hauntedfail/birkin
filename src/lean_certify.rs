@@ -407,7 +407,7 @@ fn resolve_lean_bin() -> Result<PathBuf, String> {
     Err("Lean 4 `lean` executable not found in PATH or ~/.elan/bin; required for --certify.".into())
 }
 
-fn run_and_audit_certificate(
+pub(crate) fn run_and_audit_certificate(
     contract: String,
     theorem_label: String,
     expected: &[String],

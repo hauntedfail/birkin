@@ -135,6 +135,14 @@ private def decodeReviewItem (v : JVal) : Except String CanonicalReviewItem := d
   let fixVerified ← reqBool v "fix_verified"
   pure { itemKey, classification, replied, resolved, fixVerified }
 
+private def decodeBlockerKind : String → Except String BlockerKind
+  | "service_reload"     => .ok .serviceReload
+  | "missing_credential" => .ok .missingCredential
+  | "external_approval"  => .ok .externalApproval
+  | "ambiguous_scope"    => .ok .ambiguousScope
+  | "upstream_outage"    => .ok .upstreamOutage
+  | other                => .error s!"invalid blocker kind '{other}'"
+
 private def verdictJson (verdict : Verdict) (extra : List (String × JVal) := []) : JVal :=
   .obj ([
     ("ok", .bool true),
@@ -230,6 +238,33 @@ def handleRequest (req : JVal) : Except String JVal := do
     let itemVals ← reqArr req "items"
     let items ← itemVals.mapM decodeReviewItem
     pure (verdictJson (evalReviewClosure requestReReview items))
+  | "blocker_admit" =>
+    let kind ← decodeBlockerKind (← reqStr req "kind")
+    let ev : BlockerEvidence := {
+      kind,
+      observedPremises := ← reqNat req "observed_premises",
+      unverifiedAssumptions := ← reqNat req "unverified_assumptions",
+      remainingAuthorizedPaths := ← reqNat req "remaining_authorized_paths",
+      unitInspected := ← reqBool req "unit_inspected",
+      processOwnerInspected := ← reqBool req "process_owner_inspected",
+      processOwnedByCaller := ← reqBool req "process_owned_by_caller",
+      autoRestartEnabled := ← reqBool req "auto_restart_enabled",
+      sudoNoninteractiveAllowed := ← reqBool req "sudo_noninteractive_allowed",
+      userUnitManageable := ← reqBool req "user_unit_manageable"
+    }
+    pure (verdictJson (evalBlocker ev) [
+      ("self_reload_available", .bool (selfReloadAvailable ev))
+    ])
+  | "cutover_admit" =>
+    let ev : CutoverEvidence := {
+      configValid := ← reqBool req "config_valid",
+      serviceActive := ← reqBool req "service_active",
+      configReloaded := ← reqBool req "config_reloaded",
+      originHealthy := ← reqBool req "origin_healthy",
+      edgeProbeOk := ← reqBool req "edge_probe_ok",
+      edgeAuthRedirectOnly := ← reqBool req "edge_auth_redirect_only"
+    }
+    pure (verdictJson (evalCutover ev))
   | other =>
     .error s!"unknown kernel operation '{other}'"
 

@@ -7,5 +7,6 @@ import BirkinSpec.ScopeContract
 import BirkinSpec.AuthorityContract
 import BirkinSpec.StageAdmission
 import BirkinSpec.ReviewClosure
+import BirkinSpec.OpsAdmission
 import BirkinSpec.Json
 import BirkinSpec.Diagnostics

@@ -11,6 +11,8 @@ pub const VALID_CONTRACTS: &[&str] = &[
     "stage",
     "sawyer",
     "review_closure",
+    "blocker",
+    "cutover",
 ];
 
 pub const VALID_TEST_PARSERS: &[&str] = &[
@@ -375,4 +377,118 @@ pub struct ReviewStateDocument {
     pub canonical_review_items: Vec<CanonicalReviewItemSpec>,
     #[serde(default)]
     pub request_re_review: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockerKind {
+    ServiceReload,
+    MissingCredential,
+    ExternalApproval,
+    AmbiguousScope,
+    UpstreamOutage,
+}
+
+impl BlockerKind {
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::ServiceReload => "service_reload",
+            Self::MissingCredential => "missing_credential",
+            Self::ExternalApproval => "external_approval",
+            Self::AmbiguousScope => "ambiguous_scope",
+            Self::UpstreamOutage => "upstream_outage",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "service_reload" => Ok(Self::ServiceReload),
+            "missing_credential" => Ok(Self::MissingCredential),
+            "external_approval" => Ok(Self::ExternalApproval),
+            "ambiguous_scope" => Ok(Self::AmbiguousScope),
+            "upstream_outage" => Ok(Self::UpstreamOutage),
+            other => Err(format!(
+                "Invalid blocker kind '{other}' (expected: service_reload, missing_credential, external_approval, ambiguous_scope, upstream_outage)"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BlockerPremiseSpec {
+    pub statement: String,
+    #[serde(default)]
+    pub observed: bool,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub output_excerpt: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceReloadStateSpec {
+    #[serde(default)]
+    pub service_name: Option<String>,
+    #[serde(default)]
+    pub unit_inspected: bool,
+    #[serde(default)]
+    pub process_owner_inspected: bool,
+    #[serde(default)]
+    pub caller_user: Option<String>,
+    #[serde(default)]
+    pub process_user: Option<String>,
+    #[serde(default)]
+    pub process_owned_by_caller: Option<bool>,
+    #[serde(default)]
+    pub restart_policy: Option<String>,
+    #[serde(default)]
+    pub auto_restart_enabled: Option<bool>,
+    #[serde(default)]
+    pub sudo_noninteractive_allowed: bool,
+    #[serde(default)]
+    pub user_unit_manageable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BlockerDocument {
+    pub kind: BlockerKind,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub premises: Vec<BlockerPremiseSpec>,
+    #[serde(default)]
+    pub remaining_authorized_paths: Vec<String>,
+    #[serde(default)]
+    pub service_state: Option<ServiceReloadStateSpec>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CutoverDocument {
+    pub service_name: String,
+    #[serde(default)]
+    pub config_valid: bool,
+    #[serde(default)]
+    pub service_active: bool,
+    #[serde(default)]
+    pub config_mtime_epoch: Option<u64>,
+    #[serde(default)]
+    pub service_start_epoch: Option<u64>,
+    #[serde(default)]
+    pub config_reloaded: Option<bool>,
+    #[serde(default)]
+    pub origin_status: Option<u16>,
+    #[serde(default)]
+    pub origin_healthy: Option<bool>,
+    #[serde(default)]
+    pub edge_status: Option<u16>,
+    #[serde(default)]
+    pub edge_location: Option<String>,
+    #[serde(default)]
+    pub edge_probe_ok: Option<bool>,
+    #[serde(default)]
+    pub edge_auth_redirect_only: Option<bool>,
 }

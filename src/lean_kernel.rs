@@ -108,6 +108,36 @@ pub struct KernelReviewClosureRequest {
     pub items: Vec<KernelReviewItem>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KernelBlockerRequest {
+    pub kind: String,
+    pub observed_premises: usize,
+    pub unverified_assumptions: usize,
+    pub remaining_authorized_paths: usize,
+    pub unit_inspected: bool,
+    pub process_owner_inspected: bool,
+    pub process_owned_by_caller: bool,
+    pub auto_restart_enabled: bool,
+    pub sudo_noninteractive_allowed: bool,
+    pub user_unit_manageable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KernelCutoverRequest {
+    pub config_valid: bool,
+    pub service_active: bool,
+    pub config_reloaded: bool,
+    pub origin_healthy: bool,
+    pub edge_probe_ok: bool,
+    pub edge_auth_redirect_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockerKernelVerdict {
+    pub verdict: KernelVerdict,
+    pub self_reload_available: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KernelVerdict {
     pub admitted: bool,
@@ -489,6 +519,43 @@ pub fn eval_review_closure(req: &KernelReviewClosureRequest) -> Result<KernelVer
         "op": "review_closure",
         "request_re_review": req.request_re_review,
         "items": req.items,
+    });
+    let (bin, resp) = invoke_kernel_raw(&payload)?;
+    parse_verdict(&bin, &resp)
+}
+
+pub fn eval_blocker(req: &KernelBlockerRequest) -> Result<BlockerKernelVerdict, String> {
+    let payload = json!({
+        "op": "blocker_admit",
+        "kind": req.kind,
+        "observed_premises": req.observed_premises,
+        "unverified_assumptions": req.unverified_assumptions,
+        "remaining_authorized_paths": req.remaining_authorized_paths,
+        "unit_inspected": req.unit_inspected,
+        "process_owner_inspected": req.process_owner_inspected,
+        "process_owned_by_caller": req.process_owned_by_caller,
+        "auto_restart_enabled": req.auto_restart_enabled,
+        "sudo_noninteractive_allowed": req.sudo_noninteractive_allowed,
+        "user_unit_manageable": req.user_unit_manageable,
+    });
+    let (bin, resp) = invoke_kernel_raw(&payload)?;
+    let verdict = parse_verdict(&bin, &resp)?;
+    let self_reload_available = resp
+        .get("self_reload_available")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "birkin-kernel blocker_admit missing boolean 'self_reload_available'".to_string())?;
+    Ok(BlockerKernelVerdict { verdict, self_reload_available })
+}
+
+pub fn eval_cutover(req: &KernelCutoverRequest) -> Result<KernelVerdict, String> {
+    let payload = json!({
+        "op": "cutover_admit",
+        "config_valid": req.config_valid,
+        "service_active": req.service_active,
+        "config_reloaded": req.config_reloaded,
+        "origin_healthy": req.origin_healthy,
+        "edge_probe_ok": req.edge_probe_ok,
+        "edge_auth_redirect_only": req.edge_auth_redirect_only,
     });
     let (bin, resp) = invoke_kernel_raw(&payload)?;
     parse_verdict(&bin, &resp)

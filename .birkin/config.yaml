@@ -68,6 +68,7 @@ architecture:
         - "src/drift.rs"
         - "src/guides.rs"
         - "src/lean_certify.rs"
+        - "src/ops_contract.rs"
         - "src/plan_contract.rs"
         - "src/project_init.rs"
         - "src/prove.rs"
@@ -101,6 +102,7 @@ architecture:
         - "src/project_cli.rs"
         - "src/ops_cli.rs"
         - "src/workflow_cli.rs"
+        - "src/workflow_ops_cli.rs"
         - "src/workflow_stage_cli.rs"
         - "src/lib.rs"
         - "src/main.rs"
@@ -127,6 +129,7 @@ architecture:
         - "src/rust_ast_imports.rs"
         - "src/lean_kernel.rs"
         - "src/lean_certify.rs"
+        - "src/ops_contract.rs"
         - "src/plan_contract.rs"
         - "src/static_check.rs"
         - "src/prove_lean.rs"
@@ -199,6 +202,7 @@ invariants:
         - "src/prove_lean.rs"
         - "src/lean_kernel.rs"
         - "src/lean_certify.rs"
+        - "src/ops_contract.rs"
         - "src/plan_contract.rs"
         - "src/scope_contract.rs"
         - "src/semantic.rs"
@@ -323,6 +327,22 @@ proofs:
         - BirkinSpec.evalAuthority_admitted_eq
         - BirkinSpec.evalStage_admitted_eq
         - BirkinSpec.evalReviewClosure_admitted_eq
+        - BirkinSpec.blockerAdmitted_unverified_assumption_false
+        - BirkinSpec.blockerAdmitted_zero_observed_premises_false
+        - BirkinSpec.blockerAdmitted_remaining_paths_false
+        - BirkinSpec.blockerAdmitted_service_uninspected_false
+        - BirkinSpec.blockerAdmitted_self_reloadable_false
+        - BirkinSpec.blockerAdmitted_implies_verified_exhaustion
+        - BirkinSpec.cutoverAdmitted_invalid_config_false
+        - BirkinSpec.cutoverAdmitted_inactive_service_false
+        - BirkinSpec.cutoverAdmitted_stale_config_false
+        - BirkinSpec.cutoverAdmitted_unhealthy_origin_false
+        - BirkinSpec.cutoverAdmitted_edge_redirect_alone_insufficient
+        - BirkinSpec.cutoverAdmitted_implies_live_parity
+        - BirkinSpec.evalBlocker_admitted_eq
+        - BirkinSpec.evalBlocker_rejected_nonempty
+        - BirkinSpec.evalCutover_admitted_eq
+        - BirkinSpec.evalCutover_rejected_nonempty
 
 workflow:
   enabled_contracts:

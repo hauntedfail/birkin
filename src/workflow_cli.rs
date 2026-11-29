@@ -20,6 +20,7 @@ use crate::scope_contract::{collect_git_changed_paths, verify_task_scope_checked
 use crate::workflow_models::{
     ActiveUnitRecord, AgentRole, ApprovalTier, DispatchManifest, ReviewStateDocument,
 };
+use crate::workflow_ops_cli::{handle_blocker_verify, handle_cutover_verify, BlockerAction, CutoverAction};
 use crate::workflow_stage_cli::{handle_sawyer_verify, handle_stage_verify, StageVerifyArgs};
 use clap::{Args, Subcommand};
 use serde_json::{json, Map, Value};
@@ -52,6 +53,10 @@ pub enum WorkflowCommand {
     /// Verify canonical review-item closure before resolving threads or requesting re-review
     #[command(name = "review-closure")]
     ReviewClosure { #[command(subcommand)] action: ReviewClosureAction },
+    /// Verify operational blocker evidence before escalating to owner
+    Blocker { #[command(subcommand)] action: BlockerAction },
+    /// Verify live service cutover and config reload freshness evidence
+    Cutover { #[command(subcommand)] action: CutoverAction },
 }
 
 #[derive(Subcommand, Debug)]
@@ -242,20 +247,14 @@ pub(crate) fn record_workflow_receipt(
 
 pub fn dispatch_workflow(cmd: WorkflowCommand) -> i32 {
     match cmd {
-        WorkflowCommand::Plan { action: PlanAction::Verify { plan, common } } => {
-            handle_plan_verify(&plan, &common)
-        }
+        WorkflowCommand::Plan { action: PlanAction::Verify { plan, common } } => handle_plan_verify(&plan, &common),
         WorkflowCommand::Unit { action: UnitAction::Admit(args) } => handle_unit_admit(*args),
-        WorkflowCommand::Unit { action: UnitAction::VerifyScope(args) } => {
-            handle_unit_verify_scope(*args)
-        }
+        WorkflowCommand::Unit { action: UnitAction::VerifyScope(args) } => handle_unit_verify_scope(*args),
         WorkflowCommand::Stage { action: StageAction::Verify(args) } => handle_stage_verify(*args),
-        WorkflowCommand::Sawyer { action: SawyerAction::Verify { pack, phase, common } } => {
-            handle_sawyer_verify(&pack, &phase, &common)
-        }
-        WorkflowCommand::ReviewClosure { action: ReviewClosureAction::Verify { state, common } } => {
-            handle_review_closure_verify(&state, &common)
-        }
+        WorkflowCommand::Sawyer { action: SawyerAction::Verify { pack, phase, common } } => handle_sawyer_verify(&pack, &phase, &common),
+        WorkflowCommand::ReviewClosure { action: ReviewClosureAction::Verify { state, common } } => handle_review_closure_verify(&state, &common),
+        WorkflowCommand::Blocker { action: BlockerAction::Verify { evidence, common } } => handle_blocker_verify(&evidence, &common),
+        WorkflowCommand::Cutover { action: CutoverAction::Verify { evidence, common } } => handle_cutover_verify(&evidence, &common),
     }
 }
 
