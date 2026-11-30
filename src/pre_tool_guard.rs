@@ -414,8 +414,9 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
         return PreToolDecision::allow();
     };
     let path = PathBuf::from(raw_path.trim());
+    let has_old = extract_str(args, &["old_string", "old_text", "Target"]).is_some_and(|s| !s.is_empty());
     let content = extract_str(args, &["content", "new_string", "patch"]).unwrap_or("");
-    if content.is_empty() {
+    if content.is_empty() && !has_old {
         return PreToolDecision::allow();
     }
 
@@ -434,9 +435,7 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
                     "PRETOOL_BIRKIN_GATE_WEAKENING",
                     format!(
                         "[birkin pre-tool] Blocked setting `check_ci_parity: false` in {}: repository defines {} CI verification command(s) (first in {}). Keep `check_ci_parity: true` and mirror CI commands in verify.commands.",
-                        path.display(),
-                        ci_cmds.len(),
-                        ci_cmds[0].0
+                        path.display(), ci_cmds.len(), ci_cmds[0].0
                     ),
                 );
             }
@@ -445,24 +444,24 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
         if direct_re.is_match(content) || direct_re.is_match(&resulting) {
             return PreToolDecision::block(
                 "PRETOOL_BIRKIN_GATE_WEAKENING",
-                format!(
-                    "[birkin pre-tool] Blocked setting `delivery_mode: direct_allowed` in {}. Use Pull Request delivery (`delivery_mode: pr_required`).",
-                    path.display()
-                ),
+                format!("[birkin pre-tool] Blocked setting `delivery_mode: direct_allowed` in {}. Use Pull Request delivery (`delivery_mode: pr_required`).", path.display()),
             );
         }
         let weakens_proofs = Regex::new(
             r#"(?m)(?:^|[{,])\s*["']?(require_zero_sorry|require_standard_axioms_only|prove_architecture|require_bound_specs)["']?\s*:\s*(?:false|False|FALSE)\b"#,
-        )
-        .unwrap();
+        ).unwrap();
         if let Some(caps) = weakens_proofs.captures(content).or_else(|| weakens_proofs.captures(&resulting)) {
             let key = &caps[1];
             return PreToolDecision::block(
                 "PRETOOL_BIRKIN_PROOF_WEAKENING",
-                format!(
-                    "[birkin pre-tool] Blocked weakening proof-integrity toggle `{key}: false` in {}. Fix the underlying invariant instead of disabling proof gates.",
-                    path.display()
-                ),
+                format!("[birkin pre-tool] Blocked weakening proof-integrity toggle `{key}: false` in {}. Fix the underlying invariant instead of disabling proof gates.", path.display()),
+            );
+        }
+        let bound_true = Regex::new(r#"(?m)(?:^|[{,])\s*["']?require_bound_specs["']?\s*:\s*(?:true|True|TRUE)\b"#).unwrap();
+        if path.exists() && std::fs::read_to_string(&path).ok().is_some_and(|orig| bound_true.is_match(&orig)) && !bound_true.is_match(&resulting) {
+            return PreToolDecision::block(
+                "PRETOOL_BIRKIN_PROOF_WEAKENING",
+                format!("[birkin pre-tool] Blocked deleting or disabling `require_bound_specs: true` in {}.", path.display()),
             );
         }
     }
@@ -476,10 +475,7 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
         if policy_re.is_match(content) || policy_re.is_match(&resulting) {
             return PreToolDecision::block(
                 "PRETOOL_BIRKIN_GATE_WEAKENING",
-                format!(
-                    "[birkin pre-tool] Blocked weakening global Birkin runtime guard (`require_pr_workflow` / `require_git_pre_push_hook` / `require_self_hosted_fonts: false`) in {}.",
-                    path.display()
-                ),
+                format!("[birkin pre-tool] Blocked weakening global Birkin runtime guard (`require_pr_workflow` / `require_git_pre_push_hook` / `require_self_hosted_fonts: false`) in {}.", path.display()),
             );
         }
     }
@@ -487,26 +483,23 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
     // 3b. Block Lean 4 proof shortcuts (`sorry`, `admit`, `native_decide`, custom `axiom`) in `.lean` edits
     let norm_lower = norm_path.to_ascii_lowercase();
     if norm_lower.ends_with(".lean") {
-        let cleaned = crate::prove_audit::strip_lean_comments(content);
+        let resulting = match effective_spec_content(&path, args, content) {
+            Ok(text) => text,
+            Err(msg) => return PreToolDecision::block("PRETOOL_LEAN_PROOF_SHORTCUT", format!("[birkin pre-tool] {msg}")),
+        };
+        let cleaned = crate::prove_audit::strip_lean_comments(&resulting);
         let shortcut_re = Regex::new(r"\b(sorry|admit|native_decide)\b").unwrap();
         let axiom_re = Regex::new(r"(?m)^\s*(?:(?:private|protected|local)\s+)*axiom\b").unwrap();
         if let Some(caps) = shortcut_re.captures(&cleaned) {
             return PreToolDecision::block(
                 "PRETOOL_LEAN_PROOF_SHORTCUT",
-                format!(
-                    "[birkin pre-tool] Blocked Lean proof shortcut `{}` in {}. Complete the proof using standard kernel axioms only.",
-                    &caps[1],
-                    path.display()
-                ),
+                format!("[birkin pre-tool] Blocked Lean proof shortcut `{}` in {}. Complete the proof using standard kernel axioms only.", &caps[1], path.display()),
             );
         }
         if axiom_re.is_match(&cleaned) {
             return PreToolDecision::block(
                 "PRETOOL_LEAN_PROOF_SHORTCUT",
-                format!(
-                    "[birkin pre-tool] Blocked custom `axiom` declaration in {}. Prove the obligation as a theorem instead.",
-                    path.display()
-                ),
+                format!("[birkin pre-tool] Blocked custom `axiom` declaration in {}. Prove the obligation as a theorem instead.", path.display()),
             );
         }
     }

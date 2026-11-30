@@ -308,14 +308,23 @@ pub fn verify_lean_project_with_cache(
             effective_mem.unwrap_or(0), ver,
         )
     });
-    if let Some((ref key, _)) = snap_before {
-        if let Some(hit) = crate::prove_cache::lookup_proof_cache(key) {
-            axioms_out.extend(hit.axioms_audited);
-            theorems_out.extend(hit.theorems_proved);
-            return (EXIT_PASS, findings, json!({
-                "name": lp.name, "dir": lp.dir, "status": "PASS", "cached": true,
-                "theorems_audited": lp.theorems.len(), "duration_ms": t0.elapsed().as_millis() as u64,
-            }));
+    if let Some(ref before) = snap_before {
+        if let Some(hit) = crate::prove_cache::lookup_proof_cache(&before.0) {
+            let snap_verify = lean_ver.as_deref().and_then(|ver| {
+                crate::prove_cache::snapshot_lean_project_inputs(
+                    &dir, &lp.modules, &lp.theorems,
+                    spec.proofs.require_zero_sorry, spec.proofs.require_standard_axioms_only,
+                    effective_mem.unwrap_or(0), ver,
+                )
+            });
+            if snap_verify.as_ref() == Some(before) {
+                axioms_out.extend(hit.axioms_audited);
+                theorems_out.extend(hit.theorems_proved);
+                return (EXIT_PASS, findings, json!({
+                    "name": lp.name, "dir": lp.dir, "status": "PASS", "cached": true,
+                    "theorems_audited": lp.theorems.len(), "duration_ms": t0.elapsed().as_millis() as u64,
+                }));
+            }
         }
     }
 

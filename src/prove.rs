@@ -211,6 +211,12 @@ fn write_obligation_file(
             .map_err(|err| emit_io_err(Some(display.clone()), format!("Failed staging generated Lean obligation: {err}"), rem))?;
         staged.write_all(source.as_bytes()).and_then(|_| staged.as_file().sync_all())
             .map_err(|err| emit_io_err(Some(display.clone()), format!("Failed writing generated Lean obligation: {err}"), rem))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&target).map(|m| m.permissions().mode()).unwrap_or(0o644);
+            let _ = fs::set_permissions(staged.path(), fs::Permissions::from_mode(mode));
+        }
         staged.persist(&target)
             .map_err(|err| emit_io_err(Some(display.clone()), format!("Failed publishing generated Lean obligation: {}", err.error), rem))?;
         return Ok((tf.path().to_path_buf(), Some(display), Some(tf)));
@@ -490,8 +496,12 @@ pub fn run_prove_with_options(
                     for lp in group {
                         let mut p_ax = BTreeMap::new();
                         let mut p_th = Vec::new();
-                        let (c, mut pf, meta) = verify_lean_project_with_cache(root_ref, lp, spec, &mut p_ax, &mut p_th, use_cache);
-                        pf.extend(audit_lean_project_bindings(root_ref, lp, spec.proofs.require_bound_specs, spec.proofs.timeout_seconds));
+                        let (c, mut pf, mut meta) = verify_lean_project_with_cache(root_ref, lp, spec, &mut p_ax, &mut p_th, use_cache);
+                        let binding_f = audit_lean_project_bindings(root_ref, lp, spec.proofs.require_bound_specs, spec.proofs.timeout_seconds);
+                        if binding_f.iter().any(|f| f.severity == "error") {
+                            meta["status"] = "FAIL".into();
+                        }
+                        pf.extend(binding_f);
                         out.push((c, pf, meta, p_ax, p_th));
                     }
                     out

@@ -187,6 +187,39 @@ fn pre_tool_guard_blocks_proof_weakening_and_lean_shortcuts() {
     assert!(partial_edit.is_blocked(), "partial Edit flipping true->false must be blocked");
     assert_eq!(partial_edit.rule.as_deref(), Some("PRETOOL_BIRKIN_PROOF_WEAKENING"));
 
+    // Negative: empty-replacement Edit deleting `require_bound_specs: true` must be blocked
+    fs::write(&cfg_path, "version: 1\nproofs:\n  require_bound_specs: true\n").unwrap();
+    let del_bound = evaluate_pre_tool_call(
+        "patch",
+        &json!({
+            "path": cfg_path.to_string_lossy(),
+            "old_string": "  require_bound_specs: true\n",
+            "new_string": ""
+        }),
+        None,
+        None,
+        &[],
+    );
+    assert!(del_bound.is_blocked(), "deleting require_bound_specs: true must be blocked");
+    assert_eq!(del_bound.rule.as_deref(), Some("PRETOOL_BIRKIN_PROOF_WEAKENING"));
+
+    // Negative: partial Edit splicing `sorry` into existing .lean file (`imp` -> `orry`) must be blocked
+    let lean_path = spec_tmp.path().join("Proof.lean");
+    fs::write(&lean_path, "theorem t : True := by simp\n").unwrap();
+    let splice_sorry = evaluate_pre_tool_call(
+        "patch",
+        &json!({
+            "path": lean_path.to_string_lossy(),
+            "old_string": "imp",
+            "new_string": "orry"
+        }),
+        None,
+        None,
+        &[],
+    );
+    assert!(splice_sorry.is_blocked(), "partial Edit producing `by sorry` must be blocked");
+    assert_eq!(splice_sorry.rule.as_deref(), Some("PRETOOL_LEAN_PROOF_SHORTCUT"));
+
     // Negative: inserting sorry / native_decide / custom axiom into .lean
     for snippet in [
         "theorem t : True := by sorry\n",
@@ -432,22 +465,19 @@ fn bindings_audit_validation_and_cache_safety_checks() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     fs::create_dir_all(root.join("lean")).unwrap();
-    fs::write(
-        root.join("lean/lakefile.toml"),
+    // Local path require in lakefile.toml (bare or quoted key) must conservatively disable caching
+    for toml in [
         "name = \"demo\"\n[[require]]\nname = \"ext\"\npath = \"../ext\"\n",
-    )
-    .unwrap();
-    // Local path require in lakefile.toml must conservatively disable caching
-    assert!(hash_lean_project_inputs(
-        &root.join("lean"),
-        &[],
-        &[],
-        true,
-        true,
-        4096,
-        "Lean 4.24.0"
-    )
-    .is_none());
+        "name = \"demo\"\n[[require]]\nname = \"ext\"\n\"path\" = \"../ext\"\n",
+        "name = \"demo\"\n[[\"require\"]]\nname = \"ext\"\n'path' = \"../ext\"\n",
+    ] {
+        fs::write(root.join("lean/lakefile.toml"), toml).unwrap();
+        assert!(
+            hash_lean_project_inputs(&root.join("lean"), &[], &[], true, true, 4096, "Lean 4.24.0")
+                .is_none(),
+            "quoted/bare path require must disable cache: {toml}"
+        );
+    }
 
     // Blank parity_cmd rejected by ProofsSpec::validate and treated as unbound by audit
     let mut ps = ProofsSpec::default();
@@ -510,13 +540,15 @@ fn falsify_rejects_relocated_relative_symlink_climbing_past_repo_root() {
     fs::create_dir_all(root.join("sub")).unwrap();
     fs::write(root.join("app.py"), "A = 1\n").unwrap();
     fs::write(root.join("check.py"), "import app\nassert app.A == 1\n").unwrap();
-    // Relative symlink climbing out to `/` and re-entering live repo path
+    // Relative symlink climbing out to `/` (derived from actual parent depth) and re-entering live repo path
     let canon_app = fs::canonicalize(root.join("app.py")).unwrap();
-    let escape_target = format!(
-        "../../../../../../../../../../../..{}",
-        canon_app.to_string_lossy()
-    );
-    std::os::unix::fs::symlink(&escape_target, root.join("sub/escape_link.py")).unwrap();
+    let canon_sub = fs::canonicalize(root.join("sub")).unwrap();
+    let depth = canon_sub.components().filter(|c| matches!(c, std::path::Component::Normal(_))).count();
+    let up = vec![".."; depth].join("/");
+    let escape_target = format!("{up}{}", canon_app.to_string_lossy());
+    let link_path = root.join("sub/escape_link.py");
+    std::os::unix::fs::symlink(&escape_target, &link_path).unwrap();
+    assert_eq!(fs::canonicalize(&link_path).unwrap(), canon_app, "live symlink must resolve to canon_app");
     fs::write(
         root.join(".birkin/config.yaml"),
         r#"version: 1

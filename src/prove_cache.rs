@@ -86,7 +86,8 @@ pub fn run_timed_process(
 
     if let Some(input) = stdin_payload {
         if let Some(mut sin) = child.stdin.take() {
-            let _ = sin.write_all(input.as_bytes());
+            let bytes = input.as_bytes().to_vec();
+            thread::spawn(move || { let _ = sin.write_all(&bytes); });
         }
     }
 
@@ -161,7 +162,8 @@ pub fn run_timed_process(
     }
 }
 
-static LEAN_VERSION_BY_DIR: OnceLock<Mutex<BTreeMap<PathBuf, Option<String>>>> = OnceLock::new();
+type LeanVersionCache = Mutex<BTreeMap<(PathBuf, String), Option<String>>>;
+static LEAN_VERSION_BY_DIR: OnceLock<LeanVersionCache> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedProofEntry {
@@ -200,25 +202,31 @@ pub fn cache_enabled(no_cache_flag: bool) -> bool {
     }
 }
 
-/// Detect installed `lean --version` resolved from `target_dir` (cached per directory, bounded deadline).
+fn toolchain_selection_fingerprint(dir: &Path) -> String {
+    let env_tc = env::var("ELAN_TOOLCHAIN").unwrap_or_default();
+    let file_tc = dir.ancestors().find_map(|anc| {
+        let p = anc.join("lean-toolchain");
+        fs::read_to_string(&p).ok().map(|s| format!("{}={}", p.display(), s.trim()))
+    }).unwrap_or_default();
+    format!("{env_tc}|{file_tc}")
+}
+
+/// Detect installed `lean --version` resolved from `target_dir` (scoped to active toolchain selection).
 pub fn detect_lean_version_in(target_dir: &Path) -> Option<String> {
-    let key = fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
+    let dir_key = fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
+    let key = (dir_key.clone(), toolchain_selection_fingerprint(&dir_key));
     let map = LEAN_VERSION_BY_DIR.get_or_init(|| Mutex::new(BTreeMap::new()));
     if let Ok(guard) = map.lock() {
-        if let Some(cached) = guard.get(&key) {
-            return cached.clone();
-        }
+        if let Some(cached) = guard.get(&key) { return cached.clone(); }
     }
-    let probed = match run_timed_process("lean", &["--version"], &key, None, 15, &[]) {
+    let probed = match run_timed_process("lean", &["--version"], &dir_key, None, 15, &[]) {
         ProcResult::Finished { ok: true, stdout, .. } => {
             let s = stdout.trim().to_string();
             if s.is_empty() { None } else { Some(s) }
         }
         _ => None,
     };
-    if let Ok(mut guard) = map.lock() {
-        guard.insert(key, probed.clone());
-    }
+    if let Ok(mut guard) = map.lock() { guard.insert(key, probed.clone()); }
     probed
 }
 
@@ -337,46 +345,41 @@ pub fn generated_obligation_cache_key(
     format!("{:x}", h.finalize())
 }
 
+fn unquote_toml_key(raw: &str) -> &str {
+    raw.trim().trim_matches(|c| c == '"' || c == '\'')
+}
+
 fn lakefile_has_local_path_dependency(filename: &str, content: &str) -> bool {
     if filename == "lakefile.toml" {
         let mut in_require = false;
         for raw_line in content.lines() {
-            let line = raw_line.split('#').next().unwrap_or("").trim();
-            if line.is_empty() {
-                continue;
-            }
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') { continue; }
             if line.starts_with('[') {
-                in_require = line.starts_with("[[require]]") || line.starts_with("[require");
+                let header = line.split('#').next().unwrap_or("").trim().trim_matches(|c| c == '[' || c == ']');
+                let first = header.split('.').next().map(unquote_toml_key).unwrap_or("");
+                in_require = first == "require";
                 continue;
             }
-            if in_require
-                && (line.starts_with("path ") || line.starts_with("path="))
-                && line.contains('=')
-            {
-                return true;
-            }
-            if line.starts_with("require") && line.contains("path") && line.contains('=') {
-                return true;
+            if let Some((lhs, rhs)) = line.split_once('=') {
+                let segs: Vec<&str> = lhs.split('.').map(unquote_toml_key).filter(|s| !s.is_empty()).collect();
+                if in_require && segs.as_slice() == ["path"] { return true; }
+                if segs.first().copied() == Some("require") {
+                    if segs.contains(&"path") { return true; }
+                    if rhs.contains("path") && rhs.contains('=') { return true; }
+                }
             }
         }
         return false;
     }
     if filename == "lakefile.lean" {
-        let cleaned: String = content
-            .lines()
-            .map(|l| l.split("--").next().unwrap_or(""))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let cleaned: String = content.lines().map(|l| l.split("--").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
         let tokens: Vec<&str> = cleaned.split_whitespace().collect();
         for i in 0..tokens.len() {
             if tokens[i] == "require" {
                 let window = &tokens[i + 1..(i + 12).min(tokens.len())];
                 if let Some(pos) = window.iter().position(|t| *t == "from") {
-                    if let Some(next) = window.get(pos + 1) {
-                        if *next != "git" {
-                            return true;
-                        }
-                    }
+                    if window.get(pos + 1).is_some_and(|next| *next != "git") { return true; }
                 }
             }
         }
@@ -511,9 +514,10 @@ pub fn store_proof_cache(
     };
     let Ok(payload) = serde_json::to_string_pretty(&entry) else { return; };
     let target = dir.join(format!("{key}.json"));
-    let tmp = dir.join(format!("{key}.{}.tmp", std::process::id()));
-    if fs::write(&tmp, payload).is_ok() {
-        let _ = fs::rename(&tmp, &target);
+    if let Ok(mut staged) = tempfile::Builder::new().prefix(".proof-").suffix(".tmp").tempfile_in(&dir) {
+        if staged.write_all(payload.as_bytes()).is_ok() {
+            let _ = staged.persist(&target);
+        }
     }
 }
 
