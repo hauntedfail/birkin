@@ -155,6 +155,38 @@ fn pre_tool_guard_blocks_proof_weakening_and_lean_shortcuts() {
         assert_eq!(d1.rule.as_deref(), Some("PRETOOL_BIRKIN_PROOF_WEAKENING"));
     }
 
+    // Positive: valid proof-setting edit to .birkin/config.yaml must be allowed
+    let ok_spec = evaluate_pre_tool_call(
+        "patch",
+        &json!({
+            "path": "/repo/.birkin/config.yaml",
+            "new_string": "proofs:\n  require_zero_sorry: true\n"
+        }),
+        None,
+        None,
+        &[],
+    );
+    assert!(!ok_spec.is_blocked(), "valid require_zero_sorry: true must be allowed");
+
+    // Negative: partial Edit changing only `true` -> `false` on an existing config must be blocked
+    let spec_tmp = TempDir::new().unwrap();
+    let cfg_path = spec_tmp.path().join(".birkin").join("config.yaml");
+    fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+    fs::write(&cfg_path, "version: 1\nproofs:\n  require_zero_sorry: true\n").unwrap();
+    let partial_edit = evaluate_pre_tool_call(
+        "patch",
+        &json!({
+            "path": cfg_path.to_string_lossy(),
+            "old_string": "true",
+            "new_string": "false"
+        }),
+        None,
+        None,
+        &[],
+    );
+    assert!(partial_edit.is_blocked(), "partial Edit flipping true->false must be blocked");
+    assert_eq!(partial_edit.rule.as_deref(), Some("PRETOOL_BIRKIN_PROOF_WEAKENING"));
+
     // Negative: inserting sorry / native_decide / custom axiom into .lean
     for snippet in [
         "theorem t : True := by sorry\n",
@@ -344,6 +376,14 @@ proofs:
     let half_ok = run_falsify(root, &spec, None, &[], 10, None, Some(30));
     assert_eq!(half_ok.exit_code, EXIT_PASS, "findings={:?}", half_ok.findings);
     assert_eq!(half_ok.kill_rate_pct, 50);
+    assert!(
+        half_ok
+            .findings
+            .iter()
+            .any(|f| f.rule == "FALSIFY_MUTANT_SURVIVED" && f.severity == "warning"),
+        "passing run must still report survivor warning: {:?}",
+        half_ok.findings
+    );
     assert!(half_ok
         .findings
         .iter()
@@ -357,9 +397,21 @@ proofs:
         .iter()
         .any(|f| f.rule == "FALSIFY_MUTANT_SURVIVED" && f.severity == "error"));
 
-    // Out-of-range overrides rejected before execution
+    // Out-of-range overrides (including max_mutants=0) rejected before execution
     assert_eq!(run_falsify(root, &spec, None, &[], 10, Some(101), Some(30)).exit_code, EXIT_TOOL_ERROR);
     assert_eq!(run_falsify(root, &spec, None, &[], 10, Some(50), Some(0)).exit_code, EXIT_TOOL_ERROR);
+    assert_eq!(run_falsify(root, &spec, None, &[], 0, Some(50), Some(30)).exit_code, EXIT_TOOL_ERROR);
+
+    // CLI --json mode returns structured JSON error on invalid overrides
+    let cli_out = Command::new(env!("CARGO_BIN_EXE_birkin"))
+        .args(["falsify", &root.to_string_lossy(), "--json", "--timeout", "0"])
+        .output()
+        .unwrap();
+    assert_eq!(cli_out.status.code(), Some(EXIT_TOOL_ERROR));
+    let cli_json: serde_json::Value = serde_json::from_slice(&cli_out.stdout)
+        .expect("invalid override with --json must emit valid JSON on stdout");
+    assert_eq!(cli_json["status"], "FAIL");
+    assert_eq!(cli_json["exit_code"], EXIT_TOOL_ERROR);
 
     // External CLI path rejected without touching external file
     let ext = run_falsify(root, &spec, Some("python3 check_a.py"), std::slice::from_ref(&outside_file), 5, None, Some(30));
@@ -426,4 +478,71 @@ fn bindings_audit_validation_and_cache_safety_checks() {
     };
     let tf = audit_lean_project_bindings(root, &slow_lp, true, 1);
     assert!(tf.iter().any(|x| x.rule == "PROOF_PARITY_TIMEOUT:slow"));
+
+    // Shell exiting immediately while a background helper keeps stdout open must still time out
+    #[cfg(unix)]
+    {
+        let t_start = std::time::Instant::now();
+        let bg_lp = LeanProjectSpec {
+            name: "bgpipe".into(),
+            dir: "lean".into(),
+            modules: vec![],
+            theorems: vec![],
+            bindings: vec![],
+            parity_cmd: Some("sleep 15 &".into()),
+            allow_abstract: false,
+        };
+        let bf = audit_lean_project_bindings(root, &bg_lp, true, 1);
+        assert!(bf.iter().any(|x| x.rule == "PROOF_PARITY_TIMEOUT:bgpipe"), "bf={bf:?}");
+        assert!(
+            t_start.elapsed().as_secs() < 6,
+            "background-pipe timeout must not wait for 15s sleeper"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn falsify_rejects_relocated_relative_symlink_climbing_past_repo_root() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join(".birkin")).unwrap();
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("app.py"), "A = 1\n").unwrap();
+    fs::write(root.join("check.py"), "import app\nassert app.A == 1\n").unwrap();
+    // Relative symlink climbing out to `/` and re-entering live repo path
+    let canon_app = fs::canonicalize(root.join("app.py")).unwrap();
+    let escape_target = format!(
+        "../../../../../../../../../../../..{}",
+        canon_app.to_string_lossy()
+    );
+    std::os::unix::fs::symlink(&escape_target, root.join("sub/escape_link.py")).unwrap();
+    fs::write(
+        root.join(".birkin/config.yaml"),
+        r#"version: 1
+project:
+  name: symlink-escape
+  languages: [python]
+proofs:
+  prove_architecture: false
+  falsify:
+    verify_cmd: "python3 check.py"
+    targets:
+      - id: mut-a
+        file: app.py
+        find: "A = 1"
+        replace: "A = 9"
+"#,
+    )
+    .unwrap();
+    let (spec, _) = load_project_spec(root, None).unwrap();
+    let res = run_falsify(root, &spec, None, &[], 5, None, Some(20));
+    assert_eq!(res.exit_code, EXIT_TOOL_ERROR);
+    assert!(
+        res.findings
+            .iter()
+            .any(|f| f.rule == "FALSIFY_WORKSPACE_IO_ERROR" && f.message.contains("escapes repository root")),
+        "expected symlink escape rejection, got {:?}",
+        res.findings
+    );
 }

@@ -3,36 +3,16 @@
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::proof_models::LeanProjectSpec;
+pub use crate::prove_cache::ProcResult;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use walkdir::WalkDir;
 
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
-
 pub const STANDARD_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
-
-pub enum ProcResult {
-    Finished {
-        code: i32,
-        ok: bool,
-        stdout: String,
-        stderr: String,
-    },
-    TimedOut {
-        stdout: String,
-        stderr: String,
-    },
-    NotFound(String),
-    SpawnError(String),
-}
 
 pub fn tail_chars(s: &str, max_chars: usize) -> String {
     let count = s.chars().count();
@@ -64,7 +44,7 @@ pub fn run_lean_process(
     stdin_payload: Option<&str>,
     timeout_secs: u64,
 ) -> ProcResult {
-    run_lean_process_with_env(program, args, cwd, stdin_payload, timeout_secs, &[])
+    crate::prove_cache::run_timed_process(program, args, cwd, stdin_payload, timeout_secs, &[])
 }
 
 pub fn run_lean_process_with_env(
@@ -75,100 +55,7 @@ pub fn run_lean_process_with_env(
     timeout_secs: u64,
     extra_env: &[(&str, &str)],
 ) -> ProcResult {
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .current_dir(cwd)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    if stdin_payload.is_some() {
-        cmd.stdin(Stdio::piped());
-    } else {
-        cmd.stdin(Stdio::null());
-    }
-    #[cfg(unix)]
-    cmd.process_group(0);
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            return ProcResult::NotFound(format!("Required executable '{program}' not found in PATH"));
-        }
-        Err(err) => return ProcResult::SpawnError(err.to_string()),
-    };
-
-    if let Some(input) = stdin_payload {
-        if let Some(mut sin) = child.stdin.take() {
-            let _ = sin.write_all(input.as_bytes());
-        }
-    }
-
-    let out_h = child.stdout.take().map(|mut p| {
-        thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = p.read_to_end(&mut b);
-            b
-        })
-    });
-    let err_h = child.stderr.take().map(|mut p| {
-        thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = p.read_to_end(&mut b);
-            b
-        })
-    });
-
-    let limit = Duration::from_secs(timeout_secs.max(1));
-    let started = Instant::now();
-    let mut timed_out = false;
-    let mut code = 1;
-    let mut ok = false;
-
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                code = status.code().unwrap_or(1);
-                ok = status.success();
-                break;
-            }
-            Ok(None) => {
-                if started.elapsed() >= limit {
-                    timed_out = true;
-                    #[cfg(unix)]
-                    unsafe {
-                        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-                    }
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-                thread::sleep(Duration::from_millis(15));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-        }
-    }
-
-    let stdout = String::from_utf8_lossy(&out_h.and_then(|h| h.join().ok()).unwrap_or_default())
-        .into_owned();
-    let stderr = String::from_utf8_lossy(&err_h.and_then(|h| h.join().ok()).unwrap_or_default())
-        .into_owned();
-
-    if timed_out {
-        ProcResult::TimedOut { stdout, stderr }
-    } else {
-        ProcResult::Finished {
-            code,
-            ok,
-            stdout,
-            stderr,
-        }
-    }
+    crate::prove_cache::run_timed_process(program, args, cwd, stdin_payload, timeout_secs, extra_env)
 }
 
 /// Parse Lean 4 `#print axioms` output (including multi-line wrapped axiom lists)
@@ -414,20 +301,22 @@ pub fn verify_lean_project_with_cache(
         && crate::prove_cache::cache_enabled(false)
         && effective_mem.is_none_or(|mb| mb >= 64);
     let lean_ver = allow_cache.then(|| crate::prove_cache::detect_lean_version_in(&dir)).flatten();
-    let cache_key = lean_ver.as_deref().and_then(|ver| {
-        crate::prove_cache::hash_lean_project_inputs(
+    let snap_before = lean_ver.as_deref().and_then(|ver| {
+        crate::prove_cache::snapshot_lean_project_inputs(
             &dir, &lp.modules, &lp.theorems,
             spec.proofs.require_zero_sorry, spec.proofs.require_standard_axioms_only,
             effective_mem.unwrap_or(0), ver,
         )
     });
-    if let Some(hit) = cache_key.as_deref().and_then(crate::prove_cache::lookup_proof_cache) {
-        axioms_out.extend(hit.axioms_audited);
-        theorems_out.extend(hit.theorems_proved);
-        return (EXIT_PASS, findings, json!({
-            "name": lp.name, "dir": lp.dir, "status": "PASS", "cached": true,
-            "theorems_audited": lp.theorems.len(), "duration_ms": t0.elapsed().as_millis() as u64,
-        }));
+    if let Some((ref key, _)) = snap_before {
+        if let Some(hit) = crate::prove_cache::lookup_proof_cache(key) {
+            axioms_out.extend(hit.axioms_audited);
+            theorems_out.extend(hit.theorems_proved);
+            return (EXIT_PASS, findings, json!({
+                "name": lp.name, "dir": lp.dir, "status": "PASS", "cached": true,
+                "theorems_audited": lp.theorems.len(), "duration_ms": t0.elapsed().as_millis() as u64,
+            }));
+        }
     }
 
     findings.extend(scan_lean_project_shortcuts(
@@ -440,55 +329,30 @@ pub fn verify_lean_project_with_cache(
     let mut code = EXIT_PASS;
     match run_lean_process("lake", &["build"], &dir, None, spec.proofs.timeout_seconds) {
         ProcResult::Finished { ok: true, .. } => {}
-        ProcResult::Finished {
-            code: ec,
-            stdout,
-            stderr,
-            ..
-        } => {
+        ProcResult::Finished { code: ec, stdout, stderr, .. } => {
             code = EXIT_STATIC;
             findings.push(ProjectFinding {
-                rule: format!("PROOF_LEAN_BUILD_FAIL:{}", lp.name),
-                category: "proof".into(),
-                severity: "error".into(),
-                file: Some(lp.dir.clone()),
-                line: None,
-                message: format!(
-                    "`lake build` failed for '{}' (exit {ec}): {}",
-                    lp.name,
-                    tail_chars(format!("{stdout}\n{stderr}").trim(), 400)
-                ),
-                remediation: format!("Fix Lean proof errors in '{}'.", lp.dir),
-                details: BTreeMap::new(),
+                rule: format!("PROOF_LEAN_BUILD_FAIL:{}", lp.name), category: "proof".into(),
+                severity: "error".into(), file: Some(lp.dir.clone()), line: None,
+                message: format!("`lake build` failed for '{}' (exit {ec}): {}", lp.name, tail_chars(format!("{stdout}\n{stderr}").trim(), 400)),
+                remediation: format!("Fix Lean proof errors in '{}'.", lp.dir), details: BTreeMap::new(),
             });
         }
         ProcResult::TimedOut { .. } => {
             code = EXIT_STATIC;
             findings.push(ProjectFinding {
-                rule: format!("PROOF_LEAN_TIMEOUT:{}", lp.name),
-                category: "proof".into(),
-                severity: "error".into(),
-                file: Some(lp.dir.clone()),
-                line: None,
-                message: format!(
-                    "`lake build` timed out after {}s for '{}'.",
-                    spec.proofs.timeout_seconds, lp.name
-                ),
-                remediation: "Simplify slow proof steps or raise proofs.timeout_seconds.".into(),
-                details: BTreeMap::new(),
+                rule: format!("PROOF_LEAN_TIMEOUT:{}", lp.name), category: "proof".into(),
+                severity: "error".into(), file: Some(lp.dir.clone()), line: None,
+                message: format!("`lake build` timed out after {}s for '{}'.", spec.proofs.timeout_seconds, lp.name),
+                remediation: "Simplify slow proof steps or raise proofs.timeout_seconds.".into(), details: BTreeMap::new(),
             });
         }
         ProcResult::NotFound(msg) | ProcResult::SpawnError(msg) => {
             code = EXIT_TOOL_ERROR;
             findings.push(ProjectFinding {
-                rule: "PROOF_LEAN_TOOLCHAIN_MISSING".into(),
-                category: "proof".into(),
-                severity: "error".into(),
-                file: None,
-                line: None,
-                message: msg,
-                remediation: "Install Lean 4 (`elan` / `lake`) and ensure `lake` is on PATH.".into(),
-                details: BTreeMap::new(),
+                rule: "PROOF_LEAN_TOOLCHAIN_MISSING".into(), category: "proof".into(),
+                severity: "error".into(), file: None, line: None, message: msg,
+                remediation: "Install Lean 4 (`elan` / `lake`) and ensure `lake` is on PATH.".into(), details: BTreeMap::new(),
             });
         }
     }
@@ -530,44 +394,27 @@ pub fn verify_lean_project_with_cache(
             ProcResult::Finished { stdout, stderr, .. } => {
                 code = EXIT_STATIC;
                 findings.push(ProjectFinding {
-                    rule: format!("PROOF_AXIOM_AUDIT_FAIL:{}", lp.name),
-                    category: "proof".into(),
-                    severity: "error".into(),
-                    file: Some(lp.dir.clone()),
-                    line: None,
-                    message: format!(
-                        "Axiom audit failed for '{}': {}",
-                        lp.name,
-                        tail_chars(format!("{stdout}\n{stderr}").trim(), 400)
-                    ),
-                    remediation: "Verify proofs.lean_projects[].modules and theorem names.".into(),
-                    details: BTreeMap::new(),
+                    rule: format!("PROOF_AXIOM_AUDIT_FAIL:{}", lp.name), category: "proof".into(),
+                    severity: "error".into(), file: Some(lp.dir.clone()), line: None,
+                    message: format!("Axiom audit failed for '{}': {}", lp.name, tail_chars(format!("{stdout}\n{stderr}").trim(), 400)),
+                    remediation: "Verify proofs.lean_projects[].modules and theorem names.".into(), details: BTreeMap::new(),
                 });
             }
             ProcResult::TimedOut { .. } => {
                 code = EXIT_STATIC;
                 findings.push(ProjectFinding {
-                    rule: format!("PROOF_AXIOM_AUDIT_TIMEOUT:{}", lp.name),
-                    category: "proof".into(),
-                    severity: "error".into(),
-                    file: Some(lp.dir.clone()),
-                    line: None,
+                    rule: format!("PROOF_AXIOM_AUDIT_TIMEOUT:{}", lp.name), category: "proof".into(),
+                    severity: "error".into(), file: Some(lp.dir.clone()), line: None,
                     message: format!("Axiom audit timed out for '{}'.", lp.name),
-                    remediation: "Raise proofs.timeout_seconds.".into(),
-                    details: BTreeMap::new(),
+                    remediation: "Raise proofs.timeout_seconds.".into(), details: BTreeMap::new(),
                 });
             }
             ProcResult::NotFound(msg) | ProcResult::SpawnError(msg) => {
                 code = EXIT_TOOL_ERROR;
                 findings.push(ProjectFinding {
-                    rule: "PROOF_LEAN_TOOLCHAIN_MISSING".into(),
-                    category: "proof".into(),
-                    severity: "error".into(),
-                    file: None,
-                    line: None,
-                    message: msg,
-                    remediation: "Install Lean 4 (`elan` / `lake`).".into(),
-                    details: BTreeMap::new(),
+                    rule: "PROOF_LEAN_TOOLCHAIN_MISSING".into(), category: "proof".into(),
+                    severity: "error".into(), file: None, line: None, message: msg,
+                    remediation: "Install Lean 4 (`elan` / `lake`).".into(), details: BTreeMap::new(),
                 });
             }
         }
@@ -577,22 +424,25 @@ pub fn verify_lean_project_with_cache(
         code = EXIT_STATIC;
     }
     if code == EXIT_PASS {
-        if let (Some(ref key), Some(ref ver)) = (&cache_key, &lean_ver) {
-            let proj_axioms: BTreeMap<String, Vec<String>> = lp
-                .theorems
-                .iter()
-                .filter_map(|t| axioms_out.get(t).map(|v| (t.clone(), v.clone())))
-                .collect();
-            crate::prove_cache::store_proof_cache(key, ver, &lp.theorems, &proj_axioms);
+        if let (Some(ref before), Some(ref ver)) = (&snap_before, &lean_ver) {
+            let snap_after = crate::prove_cache::snapshot_lean_project_inputs(
+                &dir, &lp.modules, &lp.theorems,
+                spec.proofs.require_zero_sorry, spec.proofs.require_standard_axioms_only,
+                effective_mem.unwrap_or(0), ver,
+            );
+            if snap_after.as_ref() == Some(before) {
+                let proj_axioms: BTreeMap<String, Vec<String>> = lp
+                    .theorems
+                    .iter()
+                    .filter_map(|t| axioms_out.get(t).map(|v| (t.clone(), v.clone())))
+                    .collect();
+                crate::prove_cache::store_proof_cache(&before.0, ver, &lp.theorems, &proj_axioms);
+            }
         }
     }
     let meta = json!({
-        "name": lp.name,
-        "dir": lp.dir,
-        "status": if code == EXIT_PASS { "PASS" } else { "FAIL" },
-        "cached": false,
-        "theorems_audited": lp.theorems.len(),
-        "duration_ms": t0.elapsed().as_millis() as u64,
+        "name": lp.name, "dir": lp.dir, "status": if code == EXIT_PASS { "PASS" } else { "FAIL" },
+        "cached": false, "theorems_audited": lp.theorems.len(), "duration_ms": t0.elapsed().as_millis() as u64,
     });
     (code, findings, meta)
 }

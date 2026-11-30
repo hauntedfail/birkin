@@ -14,14 +14,152 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::Read;
+use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use walkdir::WalkDir;
+
+pub enum ProcResult {
+    Finished { code: i32, ok: bool, stdout: String, stderr: String },
+    TimedOut { stdout: String, stderr: String },
+    NotFound(String),
+    SpawnError(String),
+}
+
+fn kill_process_tree(child: &mut Child) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Run an external process with a unified deadline covering process exit and pipe collection.
+pub fn run_timed_process(
+    program: &str,
+    args: &[&str],
+    cwd: &Path,
+    stdin_payload: Option<&str>,
+    timeout_secs: u64,
+    extra_env: &[(&str, &str)],
+) -> ProcResult {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    if stdin_payload.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return ProcResult::NotFound(format!("Required executable '{program}' not found in PATH"));
+        }
+        Err(err) => return ProcResult::SpawnError(err.to_string()),
+    };
+
+    if let Some(input) = stdin_payload {
+        if let Some(mut sin) = child.stdin.take() {
+            let _ = sin.write_all(input.as_bytes());
+        }
+    }
+
+    let spawn_reader = |pipe: Option<std::process::ChildStdout>| {
+        pipe.map(|mut p| {
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || { let mut b = Vec::new(); let _ = p.read_to_end(&mut b); let _ = tx.send(b); });
+            rx
+        })
+    };
+    let out_rx = spawn_reader(child.stdout.take());
+    let err_rx = child.stderr.take().map(|mut p| {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || { let mut b = Vec::new(); let _ = p.read_to_end(&mut b); let _ = tx.send(b); });
+        rx
+    });
+
+    let limit = Duration::from_secs(timeout_secs.max(1));
+    let started = Instant::now();
+    let mut timed_out = false;
+    let mut code = 1;
+    let mut ok = false;
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                code = status.code().unwrap_or(1);
+                ok = status.success();
+                break;
+            }
+            Ok(None) => {
+                if started.elapsed() >= limit {
+                    timed_out = true;
+                    kill_process_tree(&mut child);
+                    break;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => {
+                kill_process_tree(&mut child);
+                break;
+            }
+        }
+    }
+
+    let mut collect_stream = |rx: Option<mpsc::Receiver<Vec<u8>>>| -> String {
+        let Some(rx) = rx else { return String::new() };
+        let wait = if timed_out {
+            Duration::from_millis(100)
+        } else {
+            limit.saturating_sub(started.elapsed())
+        };
+        match rx.recv_timeout(wait) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !timed_out {
+                    timed_out = true;
+                    kill_process_tree(&mut child);
+                }
+                String::new()
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => String::new(),
+        }
+    };
+    let stdout = collect_stream(out_rx);
+    let stderr = collect_stream(err_rx);
+
+    if timed_out {
+        ProcResult::TimedOut { stdout, stderr }
+    } else {
+        ProcResult::Finished { code, ok, stdout, stderr }
+    }
+}
 
 static LEAN_VERSION_BY_DIR: OnceLock<Mutex<BTreeMap<PathBuf, Option<String>>>> = OnceLock::new();
 
@@ -33,15 +171,19 @@ pub struct CachedProofEntry {
     pub cached_at: String,
 }
 
-/// Resolve the root cache directory (`$BIRKIN_CACHE_DIR` or `~/.birkin/cache`).
+/// Resolve the root cache directory (`$BIRKIN_CACHE_DIR` or `~/.birkin/cache`) as an absolute path.
 pub fn default_cache_dir() -> PathBuf {
-    if let Ok(val) = env::var("BIRKIN_CACHE_DIR") {
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
+    let raw = env::var("BIRKIN_CACHE_DIR")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".birkin").join("cache"));
+    if raw.is_absolute() {
+        raw
+    } else {
+        env::current_dir().map(|cwd| cwd.join(&raw)).unwrap_or(raw)
     }
-    home_dir().join(".birkin").join("cache")
 }
 
 /// Returns true unless cache is explicitly disabled via CLI flag or `BIRKIN_NO_CACHE=1`.
@@ -58,7 +200,7 @@ pub fn cache_enabled(no_cache_flag: bool) -> bool {
     }
 }
 
-/// Detect installed `lean --version` resolved from `target_dir` (cached per directory).
+/// Detect installed `lean --version` resolved from `target_dir` (cached per directory, bounded deadline).
 pub fn detect_lean_version_in(target_dir: &Path) -> Option<String> {
     let key = fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
     let map = LEAN_VERSION_BY_DIR.get_or_init(|| Mutex::new(BTreeMap::new()));
@@ -67,19 +209,13 @@ pub fn detect_lean_version_in(target_dir: &Path) -> Option<String> {
             return cached.clone();
         }
     }
-    let probed = (|| {
-        let out = Command::new("lean")
-            .arg("--version")
-            .current_dir(&key)
-            .stdin(Stdio::null())
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
+    let probed = match run_timed_process("lean", &["--version"], &key, None, 15, &[]) {
+        ProcResult::Finished { ok: true, stdout, .. } => {
+            let s = stdout.trim().to_string();
+            if s.is_empty() { None } else { Some(s) }
         }
-        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if s.is_empty() { None } else { Some(s) }
-    })();
+        _ => None,
+    };
     if let Ok(mut guard) = map.lock() {
         guard.insert(key, probed.clone());
     }
@@ -93,13 +229,14 @@ pub fn detect_lean_version() -> Option<String> {
 }
 
 /// Ensure `BirkinProofPrelude.olean` is compiled once per `(lean_version, prelude_src)`,
-/// resolving the Lean toolchain from `target_dir`.
+/// resolving the Lean toolchain from `target_dir` under a bounded deadline.
 ///
 /// Returns `(prelude_dir, prelude_hash, was_cache_hit)`.
 pub fn ensure_precompiled_prelude(
     target_dir: &Path,
     prelude_src: &str,
     memory_limit_mb: u64,
+    timeout_secs: u64,
 ) -> Result<(PathBuf, String, bool), String> {
     let lean_ver = detect_lean_version_in(target_dir)
         .ok_or_else(|| "Required executable 'lean' not found in PATH".to_string())?;
@@ -114,10 +251,12 @@ pub fn ensure_precompiled_prelude(
 
     fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed creating prelude cache dir {}: {e}", dir.display()))?;
-    let lean_file = dir.join("BirkinProofPrelude.lean");
+    let abs_dir = fs::canonicalize(&dir).unwrap_or(dir);
+    let abs_olean = abs_dir.join("BirkinProofPrelude.olean");
+    let lean_file = abs_dir.join("BirkinProofPrelude.lean");
     let pid = std::process::id();
-    let tmp_lean = dir.join(format!("BirkinProofPrelude.{pid}.lean"));
-    let tmp_olean = dir.join(format!("BirkinProofPrelude.{pid}.olean"));
+    let tmp_lean = abs_dir.join(format!("BirkinProofPrelude.{pid}.lean"));
+    let tmp_olean = abs_dir.join(format!("BirkinProofPrelude.{pid}.olean"));
 
     let full_prelude = format!("{prelude_src}\nend BirkinProof\n");
     if !lean_file.is_file() {
@@ -128,42 +267,49 @@ pub fn ensure_precompiled_prelude(
 
     let mut args = lean_memory_args(memory_limit_mb);
     args.push("-R".into());
-    args.push(dir.to_string_lossy().into_owned());
+    args.push(abs_dir.to_string_lossy().into_owned());
     args.push("-o".into());
     args.push(tmp_olean.to_string_lossy().into_owned());
     args.push(lean_file.to_string_lossy().into_owned());
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
 
-    let out = Command::new("lean")
-        .args(&args)
-        .current_dir(target_dir)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("Failed spawning lean for prelude compilation: {e}"))?;
-    if !out.status.success() {
-        let _ = fs::remove_file(&tmp_olean);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        return Err(format!(
-            "Failed compiling BirkinProofPrelude.olean: {} {}",
-            stdout.trim(),
-            stderr.trim()
-        ));
+    let prep_timeout = timeout_secs.clamp(5, 60);
+    match run_timed_process("lean", &arg_refs, target_dir, None, prep_timeout, &[]) {
+        ProcResult::Finished { ok: true, .. } => {}
+        ProcResult::Finished { stdout, stderr, .. } => {
+            let _ = fs::remove_file(&tmp_olean);
+            return Err(format!(
+                "Failed compiling BirkinProofPrelude.olean: {} {}",
+                stdout.trim(),
+                stderr.trim()
+            ));
+        }
+        ProcResult::TimedOut { .. } => {
+            let _ = fs::remove_file(&tmp_olean);
+            return Err(format!(
+                "Timed out compiling BirkinProofPrelude.olean after {prep_timeout}s"
+            ));
+        }
+        ProcResult::NotFound(e) | ProcResult::SpawnError(e) => {
+            let _ = fs::remove_file(&tmp_olean);
+            return Err(format!("Failed spawning lean for prelude compilation: {e}"));
+        }
     }
 
-    fs::rename(&tmp_olean, &olean)
+    fs::rename(&tmp_olean, &abs_olean)
         .or_else(|_| {
-            if olean.is_file() {
+            if abs_olean.is_file() {
                 let _ = fs::remove_file(&tmp_olean);
                 Ok(())
             } else {
-                fs::copy(&tmp_olean, &olean).map(|_| {
+                fs::copy(&tmp_olean, &abs_olean).map(|_| {
                     let _ = fs::remove_file(&tmp_olean);
                 })
             }
         })
-        .map_err(|e| format!("Failed finalizing {}: {e}", olean.display()))?;
+        .map_err(|e| format!("Failed finalizing {}: {e}", abs_olean.display()))?;
 
-    Ok((dir, hash, false))
+    Ok((abs_dir, hash, false))
 }
 
 /// Compute content-addressed cache key for generated proof obligations.
@@ -238,9 +384,11 @@ fn lakefile_has_local_path_dependency(filename: &str, content: &str) -> bool {
     false
 }
 
-/// Hash all Lean sources and Lake manifests inside a custom Lean project directory.
-/// Returns `None` conservatively if symlinks, walk errors, or local path dependencies exist.
-pub fn hash_lean_project_inputs(
+/// Snapshot all Lean sources, manifests, and file metadata inside a custom Lean project directory.
+/// Returns `Some((content_cache_key, metadata_fingerprint))` or `None` if symlinks, walk errors,
+/// or local path dependencies exist. Comparing pre-build and post-build snapshots guards against
+/// concurrent edits during verification (including edit-and-revert races).
+pub fn snapshot_lean_project_inputs(
     project_dir: &Path,
     modules: &[String],
     theorems: &[String],
@@ -248,20 +396,17 @@ pub fn hash_lean_project_inputs(
     require_standard_axioms_only: bool,
     memory_limit_mb: u64,
     lean_version: &str,
-) -> Option<String> {
+) -> Option<(String, String)> {
     if !project_dir.is_dir() {
         return None;
     }
     let mut h = Sha256::new();
+    let mut mh = Sha256::new();
     h.update(b"birkin-proof-proj-v1\n");
     h.update(lean_version.as_bytes());
     h.update(b"\n");
     h.update(if require_zero_sorry { b"z1" } else { b"z0" });
-    h.update(if require_standard_axioms_only {
-        b"a1"
-    } else {
-        b"a0"
-    });
+    h.update(if require_standard_axioms_only { b"a1" } else { b"a0" });
     h.update(memory_limit_mb.to_be_bytes());
     for m in modules {
         h.update(b"M:");
@@ -282,7 +427,6 @@ pub fn hash_lean_project_inputs(
     {
         let entry = entry_res.ok()?;
         if entry.path_is_symlink() {
-            // Symlink targets may live outside project_dir; disable caching conservatively.
             return None;
         }
         if !entry.file_type().is_file() {
@@ -303,6 +447,7 @@ pub fn hash_lean_project_inputs(
     files.sort();
     for f in files {
         let rel = f.strip_prefix(project_dir).unwrap_or(&f);
+        let meta = fs::symlink_metadata(&f).ok()?;
         let bytes = fs::read(&f).ok()?;
         let name = f.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if name == "lakefile.toml" || name == "lakefile.lean" {
@@ -316,8 +461,37 @@ pub fn hash_lean_project_inputs(
         h.update(b"\0");
         h.update((bytes.len() as u64).to_be_bytes());
         h.update(&bytes);
+
+        mh.update(rel.to_string_lossy().as_bytes());
+        mh.update(b"\0");
+        mh.update(meta.len().to_be_bytes());
+        if let Ok(mtime) = meta.modified().and_then(|t| t.duration_since(UNIX_EPOCH).map_err(std::io::Error::other)) {
+            mh.update(mtime.as_secs().to_be_bytes());
+            mh.update(mtime.subsec_nanos().to_be_bytes());
+        }
+        #[cfg(unix)]
+        {
+            mh.update(meta.dev().to_be_bytes());
+            mh.update(meta.ino().to_be_bytes());
+            mh.update(meta.ctime().to_be_bytes());
+            mh.update(meta.ctime_nsec().to_be_bytes());
+        }
     }
-    Some(format!("{:x}", h.finalize()))
+    Some((format!("{:x}", h.finalize()), format!("{:x}", mh.finalize())))
+}
+
+/// Hash all Lean sources and Lake manifests inside a custom Lean project directory.
+/// Returns `None` conservatively if symlinks, walk errors, or local path dependencies exist.
+pub fn hash_lean_project_inputs(
+    project_dir: &Path, modules: &[String], theorems: &[String],
+    require_zero_sorry: bool, require_standard_axioms_only: bool,
+    memory_limit_mb: u64, lean_version: &str,
+) -> Option<String> {
+    snapshot_lean_project_inputs(
+        project_dir, modules, theorems, require_zero_sorry,
+        require_standard_axioms_only, memory_limit_mb, lean_version,
+    )
+    .map(|(key, _)| key)
 }
 
 pub fn lookup_proof_cache(key: &str) -> Option<CachedProofEntry> {
@@ -327,24 +501,15 @@ pub fn lookup_proof_cache(key: &str) -> Option<CachedProofEntry> {
 }
 
 pub fn store_proof_cache(
-    key: &str,
-    lean_version: &str,
-    theorems_proved: &[String],
-    axioms_audited: &BTreeMap<String, Vec<String>>,
+    key: &str, lean_version: &str, theorems_proved: &[String], axioms_audited: &BTreeMap<String, Vec<String>>,
 ) {
     let dir = default_cache_dir().join("proofs");
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
+    if fs::create_dir_all(&dir).is_err() { return; }
     let entry = CachedProofEntry {
-        lean_version: lean_version.to_string(),
-        theorems_proved: theorems_proved.to_vec(),
-        axioms_audited: axioms_audited.clone(),
-        cached_at: Utc::now().to_rfc3339(),
+        lean_version: lean_version.to_string(), theorems_proved: theorems_proved.to_vec(),
+        axioms_audited: axioms_audited.clone(), cached_at: Utc::now().to_rfc3339(),
     };
-    let Ok(payload) = serde_json::to_string_pretty(&entry) else {
-        return;
-    };
+    let Ok(payload) = serde_json::to_string_pretty(&entry) else { return; };
     let target = dir.join(format!("{key}.json"));
     let tmp = dir.join(format!("{key}.{}.tmp", std::process::id()));
     if fs::write(&tmp, payload).is_ok() {
@@ -352,95 +517,10 @@ pub fn store_proof_cache(
     }
 }
 
-enum ParityRunResult {
-    Finished { ok: bool, code: Option<i32>, stdout: String, stderr: String },
-    TimedOut,
-    SpawnError(String),
-}
-
-fn run_parity_with_timeout(cmd: &str, cwd: &Path, timeout_secs: u64) -> ParityRunResult {
-    #[cfg(unix)]
-    let mut command = {
-        let mut c = Command::new("sh");
-        c.args(["-c", cmd]);
-        c
-    };
-    #[cfg(windows)]
-    let mut command = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", cmd]);
-        c
-    };
-    #[cfg(unix)]
-    command.process_group(0);
-    let mut child = match command
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => return ParityRunResult::SpawnError(e.to_string()),
-    };
-
-    let out_pipe = child.stdout.take();
-    let err_pipe = child.stderr.take();
-    let out_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut p) = out_pipe {
-            let _ = p.read_to_end(&mut buf);
-        }
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-    let err_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut p) = err_pipe {
-            let _ = p.read_to_end(&mut buf);
-        }
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let stdout = out_thread.join().unwrap_or_default();
-                let stderr = err_thread.join().unwrap_or_default();
-                return ParityRunResult::Finished {
-                    ok: status.success(),
-                    code: status.code(),
-                    stdout,
-                    stderr,
-                };
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    #[cfg(unix)]
-                    unsafe {
-                        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-                    }
-                    #[cfg(windows)]
-                    {
-                        let _ = Command::new("taskkill")
-                            .args(["/F", "/T", "/PID", &child.id().to_string()])
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
-                    }
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return ParityRunResult::TimedOut;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return ParityRunResult::SpawnError(e.to_string());
-            }
-        }
+fn binding_finding(rule: String, severity: &str, file: String, message: String, remediation: &str) -> ProjectFinding {
+    ProjectFinding {
+        rule, category: "proof".into(), severity: severity.into(), file: Some(file),
+        line: None, message, remediation: remediation.into(), details: BTreeMap::new(),
     }
 }
 
@@ -455,88 +535,57 @@ pub fn audit_lean_project_bindings(
     let has_bindings = lp.bindings.iter().any(|b| !b.trim().is_empty());
     let has_parity = lp.parity_cmd.as_deref().is_some_and(|c| !c.trim().is_empty());
     if !lp.allow_abstract && !has_bindings && !has_parity {
-        findings.push(ProjectFinding {
-            rule: "PROOF_UNBOUND_SPEC".into(),
-            category: "proof".into(),
-            severity: if require_bound_specs { "error" } else { "warning" }.into(),
-            file: Some(lp.dir.clone()),
-            line: None,
-            message: format!(
-                "Lean project '{}' declares no `bindings` or `parity_cmd` linking formal theorems to executable code (vacuous-proof risk).",
-                lp.name
-            ),
-            remediation: "Declare `bindings: [...]` and/or `parity_cmd: \"...\"` in proofs.lean_projects[], or set `allow_abstract: true` for pure kernel specs.".into(),
-            details: BTreeMap::new(),
-        });
+        findings.push(binding_finding(
+            "PROOF_UNBOUND_SPEC".into(),
+            if require_bound_specs { "error" } else { "warning" },
+            lp.dir.clone(),
+            format!("Lean project '{}' declares no `bindings` or `parity_cmd` linking formal theorems to executable code (vacuous-proof risk).", lp.name),
+            "Declare `bindings: [...]` and/or `parity_cmd: \"...\"` in proofs.lean_projects[], or set `allow_abstract: true` for pure kernel specs.",
+        ));
     }
     for rel in &lp.bindings {
         let trimmed = rel.trim();
         let target = resolved_root.join(trimmed);
         if trimmed.is_empty() || !target.is_file() {
-            findings.push(ProjectFinding {
-                rule: "PROOF_BINDING_MISSING".into(),
-                category: "proof".into(),
-                severity: "error".into(),
-                file: Some(rel.clone()),
-                line: None,
-                message: format!(
-                    "Lean project '{}' binding path '{}' is not an existing file.",
-                    lp.name, rel
-                ),
-                remediation: "Fix proofs.lean_projects[].bindings to point to real source/parity test files.".into(),
-                details: BTreeMap::new(),
-            });
+            findings.push(binding_finding(
+                "PROOF_BINDING_MISSING".into(),
+                "error",
+                rel.clone(),
+                format!("Lean project '{}' binding path '{}' is not an existing file.", lp.name, rel),
+                "Fix proofs.lean_projects[].bindings to point to real source/parity test files.",
+            ));
         }
     }
     if let Some(ref cmd) = lp.parity_cmd {
         let trimmed = cmd.trim();
         if !trimmed.is_empty() {
-            match run_parity_with_timeout(trimmed, resolved_root, timeout_secs) {
-                ParityRunResult::Finished { ok: true, .. } => {}
-                ParityRunResult::Finished { code, stdout, stderr, .. } => {
-                    let msg = format!("{} {}", stdout.trim(), stderr.trim());
-                    let snippet: String = msg.chars().take(300).collect();
-                    findings.push(ProjectFinding {
-                        rule: format!("PROOF_PARITY_FAILED:{}", lp.name),
-                        category: "proof".into(),
-                        severity: "error".into(),
-                        file: Some(lp.dir.clone()),
-                        line: None,
-                        message: format!(
-                            "Differential parity command `{trimmed}` failed for '{}' (exit {code:?}): {snippet}",
-                            lp.name,
-                        ),
-                        remediation: "Restore parity between the Lean specification and executable implementation.".into(),
-                        details: BTreeMap::new(),
-                    });
+            #[cfg(unix)]
+            let res = run_timed_process("sh", &["-c", trimmed], resolved_root, None, timeout_secs, &[]);
+            #[cfg(windows)]
+            let res = run_timed_process("cmd", &["/C", trimmed], resolved_root, None, timeout_secs, &[]);
+            match res {
+                ProcResult::Finished { ok: true, .. } => {}
+                ProcResult::Finished { code, stdout, stderr, .. } => {
+                    let snippet: String = format!("{} {}", stdout.trim(), stderr.trim()).chars().take(300).collect();
+                    findings.push(binding_finding(
+                        format!("PROOF_PARITY_FAILED:{}", lp.name), "error", lp.dir.clone(),
+                        format!("Differential parity command `{trimmed}` failed for '{}' (exit {code}): {snippet}", lp.name),
+                        "Restore parity between the Lean specification and executable implementation.",
+                    ));
                 }
-                ParityRunResult::TimedOut => {
-                    findings.push(ProjectFinding {
-                        rule: format!("PROOF_PARITY_TIMEOUT:{}", lp.name),
-                        category: "proof".into(),
-                        severity: "error".into(),
-                        file: Some(lp.dir.clone()),
-                        line: None,
-                        message: format!(
-                            "Differential parity command `{trimmed}` timed out after {}s for '{}'.",
-                            timeout_secs.max(1),
-                            lp.name
-                        ),
-                        remediation: "Keep parity checks bounded or raise proofs.timeout_seconds.".into(),
-                        details: BTreeMap::new(),
-                    });
+                ProcResult::TimedOut { .. } => {
+                    findings.push(binding_finding(
+                        format!("PROOF_PARITY_TIMEOUT:{}", lp.name), "error", lp.dir.clone(),
+                        format!("Differential parity command `{trimmed}` timed out after {}s for '{}'.", timeout_secs.max(1), lp.name),
+                        "Keep parity checks bounded or raise proofs.timeout_seconds.",
+                    ));
                 }
-                ParityRunResult::SpawnError(e) => {
-                    findings.push(ProjectFinding {
-                        rule: format!("PROOF_PARITY_ERROR:{}", lp.name),
-                        category: "proof".into(),
-                        severity: "error".into(),
-                        file: Some(lp.dir.clone()),
-                        line: None,
-                        message: format!("Failed spawning parity command `{trimmed}`: {e}"),
-                        remediation: "Ensure the parity test runner is available on PATH.".into(),
-                        details: BTreeMap::new(),
-                    });
+                ProcResult::NotFound(e) | ProcResult::SpawnError(e) => {
+                    findings.push(binding_finding(
+                        format!("PROOF_PARITY_ERROR:{}", lp.name), "error", lp.dir.clone(),
+                        format!("Failed spawning parity command `{trimmed}`: {e}"),
+                        "Ensure the parity test runner is available on PATH.",
+                    ));
                 }
             }
         }

@@ -45,6 +45,31 @@ pub struct FalsifyOutcome {
     pub duration_ms: u128,
 }
 
+#[cfg(unix)]
+fn relative_symlink_stays_in_root(repo_root: &Path, link_parent: &Path, link_target: &Path) -> bool {
+    let Ok(rel_parent) = link_parent.strip_prefix(repo_root) else {
+        return false;
+    };
+    let mut depth: usize = rel_parent
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .count();
+    for comp in link_target.components() {
+        match comp {
+            Component::Prefix(_) | Component::RootDir => return false,
+            Component::CurDir => {}
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+        }
+    }
+    true
+}
+
 fn copy_workspace_isolated(src_root: &Path, dst_root: &Path) -> Result<(), String> {
     fn walk(_repo_root: &Path, src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
         if depth > MAX_COPY_DEPTH {
@@ -75,13 +100,18 @@ fn copy_workspace_isolated(src_root: &Path, dst_root: &Path) -> Result<(), Strin
                 {
                     let link_target = fs::read_link(&src_path)
                         .map_err(|e| format!("Failed read_link {}: {e}", src_path.display()))?;
-                    if !link_target.is_absolute() {
-                        if let Ok(canon) = fs::canonicalize(&src_path) {
-                            if canon.starts_with(_repo_root) {
-                                let _ = std::os::unix::fs::symlink(link_target, &dst_path);
-                            }
-                        }
+                    let lex_ok = !link_target.is_absolute()
+                        && relative_symlink_stays_in_root(_repo_root, src, &link_target);
+                    let canon_ok = fs::canonicalize(&src_path)
+                        .is_ok_and(|c| c.starts_with(_repo_root));
+                    if !lex_ok || !canon_ok {
+                        return Err(format!(
+                            "Symlink '{}' escapes repository root and cannot be safely isolated.",
+                            src_path.display()
+                        ));
                     }
+                    std::os::unix::fs::symlink(&link_target, &dst_path)
+                        .map_err(|e| format!("Failed recreating symlink {}: {e}", dst_path.display()))?;
                 }
                 continue;
             }
@@ -116,7 +146,9 @@ fn resolve_cli_file_in_repo(resolved_root: &Path, raw: &Path) -> Result<String, 
     if !canon.is_file() {
         return Err(format!("CLI mutation target '{}' is not a regular file.", raw.display()));
     }
-    Ok(rel.to_string_lossy().replace('\\', "/"))
+    rel.to_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("CLI mutation target '{}' is not valid UTF-8.", raw.display()))
 }
 
 fn resolve_sandbox_target(
@@ -210,7 +242,11 @@ fn auto_discover_mutants(
         if out.len() >= max_mutants {
             break;
         }
-        let clean = rel.trim().replace('\\', "/");
+        let clean = if cfg!(windows) {
+            rel.trim().replace('\\', "/")
+        } else {
+            rel.trim().to_string()
+        };
         if clean.is_empty() || !seen_files.insert(clean.clone()) {
             continue;
         }
@@ -302,26 +338,20 @@ pub fn run_falsify(
         .or_else(|| spec.proofs.falsify.as_ref().map(|f| f.timeout_seconds))
         .unwrap_or(120);
 
-    if min_kill_rate_pct > 100 || timeout_secs == 0 {
+    if min_kill_rate_pct > 100 || timeout_secs == 0 || max_mutants == 0 {
         return error_outcome(
-            EXIT_TOOL_ERROR,
-            String::new(),
-            min_kill_rate_pct,
-            "FALSIFY_INVALID_CONFIG",
+            EXIT_TOOL_ERROR, String::new(), min_kill_rate_pct, "FALSIFY_INVALID_CONFIG",
             format!(
-                "Invalid falsify settings: min_kill_rate_pct={min_kill_rate_pct} (must be 0..=100), timeout_seconds={timeout_secs} (must be > 0)."
+                "Invalid falsify settings: max_mutants={max_mutants} (must be > 0), min_kill_rate_pct={min_kill_rate_pct} (must be 0..=100), timeout_seconds={timeout_secs} (must be > 0)."
             ),
-            "Set min_kill_rate_pct to 0..=100 and timeout_seconds >= 1.",
+            "Set max_mutants >= 1, min_kill_rate_pct to 0..=100, and timeout_seconds >= 1.",
             t0,
         );
     }
 
     let Some(base_cmd) = default_verify_command(spec, cli_cmd) else {
         return error_outcome(
-            EXIT_TOOL_ERROR,
-            String::new(),
-            min_kill_rate_pct,
-            "FALSIFY_NO_VERIFY_CMD",
+            EXIT_TOOL_ERROR, String::new(), min_kill_rate_pct, "FALSIFY_NO_VERIFY_CMD",
             "No verification command configured for `birkin falsify`.".into(),
             "Pass `--cmd <command>` or declare `proofs.falsify.verify_cmd` or `verify.commands`.",
             t0,
@@ -341,25 +371,20 @@ pub fn run_falsify(
                 Ok(rel) => candidate_files.push(rel),
                 Err(msg) => {
                     return error_outcome(
-                        EXIT_STATIC,
-                        base_cmd,
-                        min_kill_rate_pct,
-                        "FALSIFY_TARGET_OUTSIDE_WORKSPACE",
-                        msg,
-                        "Pass only repository-relative file paths inside the target workspace.",
-                        t0,
+                        EXIT_STATIC, base_cmd, min_kill_rate_pct, "FALSIFY_TARGET_OUTSIDE_WORKSPACE",
+                        msg, "Pass only repository-relative file paths inside the target workspace.", t0,
                     );
                 }
             }
         }
         if candidate_files.is_empty() {
             for lp in &spec.proofs.lean_projects {
-                candidate_files.extend(lp.bindings.iter().cloned());
+                candidate_files.extend(lp.bindings.iter().map(|b| b.trim().replace('\\', "/")));
             }
         }
-        targets = auto_discover_mutants(&resolved_root, &candidate_files, max_mutants.max(1));
+        targets = auto_discover_mutants(&resolved_root, &candidate_files, max_mutants);
     }
-    if max_mutants > 0 && targets.len() > max_mutants {
+    if targets.len() > max_mutants {
         targets.truncate(max_mutants);
     }
 

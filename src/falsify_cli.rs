@@ -53,24 +53,43 @@ fn load_or_detect(
     Ok((repo_root.clone(), detect_project_spec(&repo_root), None))
 }
 
+fn emit_cli_error(as_json: bool, msg: &str) -> i32 {
+    if as_json {
+        let payload = json!({
+            "command": "falsify",
+            "status": "FAIL",
+            "exit_code": EXIT_TOOL_ERROR,
+            "error": msg,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
+        );
+    } else {
+        eprintln!("ERROR: {msg}");
+    }
+    EXIT_TOOL_ERROR
+}
+
 pub fn handle_falsify(args: &FalsifyArgs) -> i32 {
     if let Some(rate) = args.min_kill_rate {
         if rate > 100 {
-            eprintln!("ERROR: --min-kill-rate must be between 0 and 100 (got {rate})");
-            return EXIT_TOOL_ERROR;
+            return emit_cli_error(
+                args.as_json,
+                &format!("--min-kill-rate must be between 0 and 100 (got {rate})"),
+            );
         }
     }
     if let Some(0) = args.timeout {
-        eprintln!("ERROR: --timeout must be a positive integer");
-        return EXIT_TOOL_ERROR;
+        return emit_cli_error(args.as_json, "--timeout must be a positive integer");
+    }
+    if args.max_mutants == 0 {
+        return emit_cli_error(args.as_json, "--max-mutants must be a positive integer");
     }
 
     let (repo_root, spec, spec_path) = match load_or_detect(&args.path, args.spec.as_deref()) {
         Ok(v) => v,
-        Err(e) => {
-            eprintln!("ERROR: {e}");
-            return EXIT_TOOL_ERROR;
-        }
+        Err(e) => return emit_cli_error(args.as_json, &e),
     };
 
     let outcome = run_falsify(

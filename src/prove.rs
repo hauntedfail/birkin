@@ -180,6 +180,13 @@ pub fn extract_codebase_facts(
     )
 }
 
+fn emit_io_err(file: Option<String>, message: String, remediation: &str) -> Box<ProjectFinding> {
+    Box::new(ProjectFinding {
+        rule: "PROOF_EMIT_IO_ERROR".into(), category: "proof".into(), severity: "error".into(),
+        file, line: None, message, remediation: remediation.into(), details: BTreeMap::new(),
+    })
+}
+
 fn write_obligation_file(
     resolved_root: &Path,
     spec: &ProjectSpec,
@@ -190,58 +197,25 @@ fn write_obligation_file(
         .map(Path::to_path_buf)
         .or_else(|| spec.proofs.emit_path.as_ref().map(|p| resolved_root.join(p)));
 
+    let mut tf = Builder::new().prefix("birkin-proof-").suffix(".lean").tempfile()
+        .map_err(|err| emit_io_err(None, format!("Failed creating temp Lean file: {err}"), "Check temporary directory permissions."))?;
+    tf.write_all(source.as_bytes())
+        .map_err(|err| emit_io_err(None, format!("Failed writing temp Lean file: {err}"), "Check temporary directory permissions."))?;
+
     if let Some(target) = configured_emit {
-        if let Some(parent) = target.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let tmp_target = target.with_extension(format!("lean.{}.tmp", std::process::id()));
-        fs::write(&tmp_target, source)
-            .and_then(|_| fs::rename(&tmp_target, &target))
-            .map_err(|err| {
-                let _ = fs::remove_file(&tmp_target);
-                Box::new(ProjectFinding {
-                    rule: "PROOF_EMIT_IO_ERROR".into(),
-                    category: "proof".into(),
-                    severity: "error".into(),
-                    file: Some(target.to_string_lossy().into_owned()),
-                    line: None,
-                    message: format!("Failed writing generated Lean obligation: {err}"),
-                    remediation: "Check permissions for --emit or proofs.emit_path.".into(),
-                    details: BTreeMap::new(),
-                })
-            })?;
+        let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let _ = fs::create_dir_all(parent);
         let display = target.to_string_lossy().into_owned();
-        return Ok((target, Some(display), None));
+        let rem = "Check permissions for --emit or proofs.emit_path.";
+        let mut staged = Builder::new().prefix(".birkin-emit-").suffix(".tmp").tempfile_in(parent)
+            .map_err(|err| emit_io_err(Some(display.clone()), format!("Failed staging generated Lean obligation: {err}"), rem))?;
+        staged.write_all(source.as_bytes()).and_then(|_| staged.as_file().sync_all())
+            .map_err(|err| emit_io_err(Some(display.clone()), format!("Failed writing generated Lean obligation: {err}"), rem))?;
+        staged.persist(&target)
+            .map_err(|err| emit_io_err(Some(display.clone()), format!("Failed publishing generated Lean obligation: {}", err.error), rem))?;
+        return Ok((tf.path().to_path_buf(), Some(display), Some(tf)));
     }
 
-    let mut tf = Builder::new()
-        .prefix("birkin-proof-")
-        .suffix(".lean")
-        .tempfile()
-        .map_err(|err| {
-            Box::new(ProjectFinding {
-                rule: "PROOF_EMIT_IO_ERROR".into(),
-                category: "proof".into(),
-                severity: "error".into(),
-                file: None,
-                line: None,
-                message: format!("Failed creating temp Lean file: {err}"),
-                remediation: "Check temporary directory permissions.".into(),
-                details: BTreeMap::new(),
-            })
-        })?;
-    tf.write_all(source.as_bytes()).map_err(|err| {
-        Box::new(ProjectFinding {
-            rule: "PROOF_EMIT_IO_ERROR".into(),
-            category: "proof".into(),
-            severity: "error".into(),
-            file: None,
-            line: None,
-            message: format!("Failed writing temp Lean file: {err}"),
-            remediation: "Check temporary directory permissions.".into(),
-            details: BTreeMap::new(),
-        })
-    })?;
     let p = tf.path().to_path_buf();
     Ok((p, None, Some(tf)))
 }
@@ -341,7 +315,7 @@ pub fn run_prove_with_options(
     let eff_mem_key = effective_mem.unwrap_or(0);
     let allow_cache = use_cache && cache_enabled(false) && effective_mem.map(|m| m >= 64).unwrap_or(true);
     let prelude_info = if has_generated && !wants_emit && allow_cache {
-        ensure_precompiled_prelude(&resolved_root, LEAN_PRELUDE, eff_mem_key).ok()
+        ensure_precompiled_prelude(&resolved_root, LEAN_PRELUDE, eff_mem_key, spec.proofs.timeout_seconds).ok()
     } else {
         None
     };
@@ -500,17 +474,29 @@ pub fn run_prove_with_options(
 
         let mut custom_handles = Vec::new();
         if has_custom {
+            // Group custom Lean projects by canonical dir so entries sharing a Lake directory
+            // run sequentially while distinct directories still verify in parallel.
+            let mut by_dir: BTreeMap<PathBuf, Vec<&crate::proof_models::LeanProjectSpec>> = BTreeMap::new();
             for lp in &spec.proofs.lean_projects {
+                let raw_dir = resolved_root.join(&lp.dir);
+                let dir_key = fs::canonicalize(&raw_dir).unwrap_or(raw_dir);
+                by_dir.entry(dir_key).or_default().push(lp);
+            }
+            for (_dir_key, group) in by_dir {
                 let root_ref = &resolved_root;
-                let proj_name = lp.name.clone();
+                let names: Vec<String> = group.iter().map(|lp| lp.name.clone()).collect();
                 let handle = scope.spawn(move || {
-                    let mut p_ax = BTreeMap::new();
-                    let mut p_th = Vec::new();
-                    let (c, mut pf, meta) = verify_lean_project_with_cache(root_ref, lp, spec, &mut p_ax, &mut p_th, use_cache);
-                    pf.extend(audit_lean_project_bindings(root_ref, lp, spec.proofs.require_bound_specs, spec.proofs.timeout_seconds));
-                    (c, pf, meta, p_ax, p_th)
+                    let mut out = Vec::with_capacity(group.len());
+                    for lp in group {
+                        let mut p_ax = BTreeMap::new();
+                        let mut p_th = Vec::new();
+                        let (c, mut pf, meta) = verify_lean_project_with_cache(root_ref, lp, spec, &mut p_ax, &mut p_th, use_cache);
+                        pf.extend(audit_lean_project_bindings(root_ref, lp, spec.proofs.require_bound_specs, spec.proofs.timeout_seconds));
+                        out.push((c, pf, meta, p_ax, p_th));
+                    }
+                    out
                 });
-                custom_handles.push((proj_name, handle));
+                custom_handles.push((names, handle));
             }
         }
 
@@ -546,22 +532,25 @@ pub fn run_prove_with_options(
                 }
             }
         }
-        for (proj_name, ch) in custom_handles {
+        for (names, ch) in custom_handles {
             match ch.join() {
-                Ok((c, pf, meta, pa, pt)) => {
-                    codes.push(c);
-                    findings.extend(pf);
-                    if meta["cached"].as_bool().unwrap_or(false) { cache_hits += 1; }
-                    axioms_audited.extend(pa);
-                    theorems_proved.extend(pt);
-                    custom_projects.push(meta);
+                Ok(batch) => {
+                    for (c, pf, meta, pa, pt) in batch {
+                        codes.push(c);
+                        findings.extend(pf);
+                        if meta["cached"].as_bool().unwrap_or(false) { cache_hits += 1; }
+                        axioms_audited.extend(pa);
+                        theorems_proved.extend(pt);
+                        custom_projects.push(meta);
+                    }
                 }
                 Err(_) => {
                     codes.push(EXIT_TOOL_ERROR);
+                    let joined = names.join(",");
                     findings.push(ProjectFinding {
-                        rule: format!("PROOF_WORKER_PANIC:{proj_name}"), category: "proof".into(), severity: "error".into(),
+                        rule: format!("PROOF_WORKER_PANIC:{joined}"), category: "proof".into(), severity: "error".into(),
                         file: None, line: None,
-                        message: format!("Custom Lean project worker '{proj_name}' panicked unexpectedly."),
+                        message: format!("Custom Lean project worker '{joined}' panicked unexpectedly."),
                         remediation: "Re-run `birkin prove --no-cache` and inspect stack trace.".into(),
                         details: BTreeMap::new(),
                     });
