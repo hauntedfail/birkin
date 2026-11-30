@@ -43,6 +43,7 @@ pub struct UiUniformityFacts {
     pub page_templates: Vec<PageTemplateFact>,
     pub forbidden_component_hits: Vec<CodeViolationFact>,
     pub manual_refresh_hits: Vec<CodeViolationFact>,
+    pub load_more_hits: Vec<CodeViolationFact>,
     pub forbidden_badge_tone_hits: Vec<CodeViolationFact>,
     pub check_opacity_dimming: bool,
     pub opacity_dimming_hits: Vec<CodeViolationFact>,
@@ -180,6 +181,10 @@ pub fn extract_ui_uniformity_facts(
         r#"(?:\bRefreshCw\b|aria-label=["'][^"']*(?:Refresh|Sync now)[^"']*["']|title=["'][^"']*(?:Refresh|Sync now)[^"']*["']|>\s*(?:Refresh|Sync now)\s*<)"#,
     )
     .expect("valid manual refresh regex");
+    let load_more_re = Regex::new(
+        r#"(?i)(?:>\s*(?:load|show|view)\s+(?:\{[^}]*\}\s+)?more\b|aria-label=["'][^"']*(?:load|show|view)\s+more[^"']*["']|>\s*(?:もっと見る|さらに読み込む|さらに表示)\s*<|\b(?:Load more|Show \{[^}]+\} more)\b)"#,
+    )
+    .expect("valid load-more regex");
     let opacity_dim_re =
         Regex::new(r#"(?:^|[\s"'`:])(?:disabled:)?opacity-(?:[1-7][05]?|80)\b"#)
             .expect("valid opacity dimming regex");
@@ -304,6 +309,25 @@ pub fn extract_ui_uniformity_facts(
                         "Manual refresh UI control found in '{rel}:{line_num}'; data must sync automatically on-demand."
                     ),
                     remediation: "Remove the manual Refresh/Sync button or icon and rely on live background sync.".into(),
+                    details: BTreeMap::new(),
+                });
+            }
+
+            if ui.forbid_load_more_buttons && load_more_re.is_match(line) {
+                facts.load_more_hits.push(CodeViolationFact {
+                    rule_id: "UI_LOAD_MORE_BUTTON_FORBIDDEN".into(),
+                    file_path: rel.clone(),
+                    line_num,
+                    detail: line.trim().chars().take(80).collect(),
+                });
+                findings.push(ProjectFinding {
+                    rule: "PROOF_UI_LOAD_MORE_BUTTON".into(),
+                    category: "proof".into(),
+                    severity: "error".into(),
+                    file: Some(rel.clone()),
+                    line: Some(line_num),
+                    message: format!("Manual 'Load more' / 'Show more' button found in '{rel}:{line_num}'."),
+                    remediation: "Replace manual 'Load more' buttons with pagination (static sets) or scroll-triggered IntersectionObserver loading (dynamic feeds).".into(),
                     details: BTreeMap::new(),
                 });
             }
@@ -495,6 +519,15 @@ pub fn emit_ui_uniformity_lean(
         "theorem ui_no_manual_refresh : uiManualRefreshHits = [] :=\n  noViolationsBool_sound (by decide)\n",
     );
     theorems.push("BirkinProof.ui_no_manual_refresh".into());
+
+    out.push_str(&format!(
+        "def uiLoadMoreHits : List CodeViolationFact := {}\n",
+        lean_violations_list(&facts.load_more_hits)
+    ));
+    out.push_str(
+        "theorem ui_no_load_more_buttons : uiLoadMoreHits = [] :=\n  noViolationsBool_sound (by decide)\n",
+    );
+    theorems.push("BirkinProof.ui_no_load_more_buttons".into());
 
     out.push_str(&format!(
         "def uiForbiddenBadgeToneHits : List CodeViolationFact := {}\n",

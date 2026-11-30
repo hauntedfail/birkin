@@ -326,7 +326,7 @@ fn ui_rendered_audit_proves_positive_and_falsifies_stale_slop_and_dimming() {
 import { useLiveSync } from "@/lib/live";
 export function ProvidersClient({ data }: { data: unknown }) {
   const synced = useLiveSync("/api/providers", data);
-  return <ConsolePage title="Providers"><div className="opacity-65">{String(synced)}</div></ConsolePage>;
+  return <ConsolePage title="Providers"><div className="opacity-65">{String(synced)}</div><button>Load more</button></ConsolePage>;
 }
 "#,
     )
@@ -347,6 +347,8 @@ export function ProvidersClient({ data }: { data: unknown }) {
             "circle_indicator_count": 4,
             "clipped_titles_count": 2,
             "mobile_overflow_px": 48,
+            "load_more_button_count": 1,
+            "dialog_misaligned_count": 1,
             "min_row_height_px": 28,
             "min_body_line_height_x100": 120
         }]
@@ -361,6 +363,7 @@ export function ProvidersClient({ data }: { data: unknown }) {
     assert_eq!(bad_outcome.exit_code, EXIT_STATIC);
     let rules: Vec<&str> = bad_outcome.findings.iter().map(|f| f.rule.as_str()).collect();
     assert!(rules.contains(&"PROOF_UI_OPACITY_DIMMING"), "rules={rules:?}");
+    assert!(rules.contains(&"PROOF_UI_LOAD_MORE_BUTTON"), "rules={rules:?}");
     assert!(rules.contains(&"PROOF_UI_AUDIT_STALE"), "rules={rules:?}");
     assert!(rules.contains(&"PROOF_UI_AUDIT_TOY_FIXTURE"), "rules={rules:?}");
     assert!(rules.contains(&"PROOF_UI_RENDERED_ERGONOMICS"), "rules={rules:?}");
@@ -376,6 +379,8 @@ export function ProvidersClient({ data }: { data: unknown }) {
     assert!(ergo_msg.contains("circular indicator"), "msg={ergo_msg}");
     assert!(ergo_msg.contains("clipped title"), "msg={ergo_msg}");
     assert!(ergo_msg.contains("mobile horizontal overflow"), "msg={ergo_msg}");
+    assert!(ergo_msg.contains("forbidden 'Load more' button"), "msg={ergo_msg}");
+    assert!(ergo_msg.contains("misaligned/off-screen dialog"), "msg={ergo_msg}");
 }
 
 #[test]

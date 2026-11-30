@@ -35,6 +35,10 @@ pub struct UiRenderedRouteReport {
     pub clipped_titles_count: u32,
     #[serde(default)]
     pub mobile_overflow_px: u32,
+    #[serde(default)]
+    pub load_more_button_count: u32,
+    #[serde(default)]
+    pub dialog_misaligned_count: u32,
     pub min_row_height_px: u32,
     pub min_body_line_height_x100: u32,
     #[serde(default)]
@@ -301,6 +305,18 @@ pub fn extract_ui_rendered_audit_facts(
                 r.mobile_overflow_px, audit.max_mobile_overflow_px
             ));
         }
+        if r.load_more_button_count > audit.max_load_more_buttons {
+            errs.push(format!(
+                "{} forbidden 'Load more' button(s) (max {})",
+                r.load_more_button_count, audit.max_load_more_buttons
+            ));
+        }
+        if r.dialog_misaligned_count > audit.max_dialog_misaligned {
+            errs.push(format!(
+                "{} misaligned/off-screen dialog(s) (max {})",
+                r.dialog_misaligned_count, audit.max_dialog_misaligned
+            ));
+        }
         if r.min_row_height_px < audit.min_row_height_px {
             errs.push(format!(
                 "min row height {}px (min {}px)",
@@ -448,7 +464,7 @@ pub fn emit_ui_rendered_audit_lean(
         audit.fixture_items
     ));
     out.push_str(&format!(
-        "def uiRenderedBudget : UiRenderedBudget := {{\n  minTextContrastX100 := {},\n  minSurfaceContrastX100 := {},\n  maxSurfaceContrastX100 := {},\n  maxXsTextPct := {},\n  maxBorderedBoxes := {},\n  maxFilterChips := {},\n  maxMetaPerItem := {},\n  maxCircleIndicators := {},\n  maxClippedTitles := {},\n  maxMobileOverflowPx := {},\n  minRowHeightPx := {},\n  minBodyLineHeightX100 := {},\n  minFixtureItems := {}\n}}\n",
+        "def uiRenderedBudget : UiRenderedBudget := {{\n  minTextContrastX100 := {},\n  minSurfaceContrastX100 := {},\n  maxSurfaceContrastX100 := {},\n  maxXsTextPct := {},\n  maxBorderedBoxes := {},\n  maxFilterChips := {},\n  maxMetaPerItem := {},\n  maxCircleIndicators := {},\n  maxClippedTitles := {},\n  maxMobileOverflowPx := {},\n  maxLoadMoreButtons := {},\n  maxDialogMisaligned := {},\n  minRowHeightPx := {},\n  minBodyLineHeightX100 := {},\n  minFixtureItems := {}\n}}\n",
         b.min_text_contrast_x100,
         b.min_surface_contrast_x100,
         b.max_surface_contrast_x100,
@@ -459,6 +475,8 @@ pub fn emit_ui_rendered_audit_lean(
         b.max_circle_indicators,
         b.max_clipped_titles,
         b.max_mobile_overflow_px,
+        b.max_load_more_buttons,
+        b.max_dialog_misaligned,
         b.min_row_height_px,
         b.min_body_line_height_x100,
         b.min_fixture_items,
@@ -477,7 +495,7 @@ pub fn emit_ui_rendered_audit_lean(
         .iter()
         .map(|r| {
             format!(
-                "{{ routePath := {}, minTextContrastX100 := {}, lowContrastNodes := {}, minSurfaceContrastX100 := {}, maxSurfaceContrastX100 := {}, xsTextPct := {}, borderedBoxes := {}, visibleFilterChips := {}, maxMetaPerItem := {}, circleIndicatorCount := {}, clippedTitlesCount := {}, mobileOverflowPx := {}, minRowHeightPx := {}, minBodyLineHeightX100 := {}, brokenImageCount := {}, visualMediaCount := {}, loadedImageCount := {}, minMediaWidthPx := {}, minMediaHeightPx := {}, mediaCoveragePct := {}, textOnlyListLock := {} }}",
+                "{{ routePath := {}, minTextContrastX100 := {}, lowContrastNodes := {}, minSurfaceContrastX100 := {}, maxSurfaceContrastX100 := {}, xsTextPct := {}, borderedBoxes := {}, visibleFilterChips := {}, maxMetaPerItem := {}, circleIndicatorCount := {}, clippedTitlesCount := {}, mobileOverflowPx := {}, loadMoreButtonCount := {}, dialogMisalignedCount := {}, minRowHeightPx := {}, minBodyLineHeightX100 := {}, brokenImageCount := {}, visualMediaCount := {}, loadedImageCount := {}, minMediaWidthPx := {}, minMediaHeightPx := {}, mediaCoveragePct := {}, textOnlyListLock := {} }}",
                 escape_lean_str(&r.route),
                 r.min_text_contrast_x100,
                 r.low_contrast_nodes,
@@ -490,6 +508,8 @@ pub fn emit_ui_rendered_audit_lean(
                 r.circle_indicator_count,
                 r.clipped_titles_count,
                 r.mobile_overflow_px,
+                r.load_more_button_count,
+                r.dialog_misaligned_count,
                 r.min_row_height_px,
                 r.min_body_line_height_x100,
                 r.broken_image_count,

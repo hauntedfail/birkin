@@ -141,6 +141,10 @@ pub struct UiRenderedAuditSpec {
     pub max_clipped_titles: u32,
     #[serde(default = "default_max_mobile_overflow_px")]
     pub max_mobile_overflow_px: u32,
+    #[serde(default = "default_max_load_more_buttons")]
+    pub max_load_more_buttons: u32,
+    #[serde(default = "default_max_dialog_misaligned")]
+    pub max_dialog_misaligned: u32,
     #[serde(default = "default_min_row_height_px")]
     pub min_row_height_px: u32,
     #[serde(default = "default_min_body_line_height_x100")]
@@ -188,6 +192,12 @@ fn default_max_clipped_titles() -> u32 {
 }
 fn default_max_mobile_overflow_px() -> u32 {
     999
+}
+fn default_max_load_more_buttons() -> u32 {
+    0
+}
+fn default_max_dialog_misaligned() -> u32 {
+    0
 }
 fn default_min_row_height_px() -> u32 {
     40
@@ -250,6 +260,8 @@ pub struct UiUniformityProofSpec {
     pub forbid_badge_tones: Vec<String>,
     #[serde(default = "default_true")]
     pub forbid_manual_refresh: bool,
+    #[serde(default = "default_true")]
+    pub forbid_load_more_buttons: bool,
     #[serde(default)]
     pub forbid_opacity_dimming: bool,
     #[serde(default)]
