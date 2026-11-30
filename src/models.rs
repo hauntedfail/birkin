@@ -283,6 +283,46 @@ impl Default for UiPhilosophyPolicy {
     }
 }
 
+fn default_max_gateway_notify_interval_seconds() -> u32 {
+    180
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LiveCadencePolicy {
+    #[serde(default)]
+    pub enforce_live_cadence: bool,
+    #[serde(default = "default_true")]
+    pub require_streaming_enabled: bool,
+    #[serde(default = "default_true")]
+    pub require_display_streaming: bool,
+    #[serde(default = "default_true")]
+    pub require_interim_assistant_messages: bool,
+    #[serde(default = "default_true")]
+    pub require_show_commentary: bool,
+    #[serde(default = "default_true")]
+    pub require_tool_progress_enabled: bool,
+    #[serde(default = "default_true")]
+    pub require_long_running_notifications: bool,
+    #[serde(default = "default_max_gateway_notify_interval_seconds")]
+    pub max_gateway_notify_interval_seconds: u32,
+}
+
+impl Default for LiveCadencePolicy {
+    fn default() -> Self {
+        Self {
+            enforce_live_cadence: false,
+            require_streaming_enabled: true,
+            require_display_streaming: true,
+            require_interim_assistant_messages: true,
+            require_show_commentary: true,
+            require_tool_progress_enabled: true,
+            require_long_running_notifications: true,
+            max_gateway_notify_interval_seconds: default_max_gateway_notify_interval_seconds(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimePolicy {
@@ -304,6 +344,8 @@ pub struct RuntimePolicy {
     pub runtime_guards: RuntimeGuardsPolicy,
     #[serde(default)]
     pub ui_philosophy: UiPhilosophyPolicy,
+    #[serde(default)]
+    pub live_cadence: LiveCadencePolicy,
 }
 
 impl Default for RuntimePolicy {
@@ -318,6 +360,7 @@ impl Default for RuntimePolicy {
             skills_invariants: SkillsInvariantsPolicy::default(),
             runtime_guards: RuntimeGuardsPolicy::default(),
             ui_philosophy: UiPhilosophyPolicy::default(),
+            live_cadence: LiveCadencePolicy::default(),
         }
     }
 }

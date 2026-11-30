@@ -48,6 +48,7 @@ architecture:
       remediation: "Model modules may only depend on core."
     - name: utils
       paths:
+        - "src/cadence_contract.rs"
         - "src/config_utils.rs"
         - "src/gate_audit.rs"
         - "src/imports_parser.rs"
@@ -99,6 +100,7 @@ architecture:
       paths:
         - "src/client_sync.rs"
         - "src/gc.rs"
+        - "src/hermes_plugin.rs"
         - "src/steer.rs"
         - "src/hooks.rs"
         - "src/report.rs"
@@ -132,6 +134,7 @@ architecture:
     - id: no-network-in-static-or-models
       from_globs:
         - "src/authority_contract.rs"
+        - "src/cadence_contract.rs"
         - "src/delivery_contract.rs"
         - "src/stage_contract.rs"
         - "src/review_closure.rs"
@@ -425,6 +428,18 @@ proofs:
         - BirkinSpec.loopNextAction_done_iff
         - BirkinSpec.evalLoop_admitted_eq
         - BirkinSpec.evalLoop_rejected_nonempty
+        - BirkinSpec.liveCadenceAdmitted_streaming_false
+        - BirkinSpec.liveCadenceAdmitted_display_streaming_false
+        - BirkinSpec.liveCadenceAdmitted_interim_false
+        - BirkinSpec.liveCadenceAdmitted_commentary_false
+        - BirkinSpec.liveCadenceAdmitted_tool_progress_false
+        - BirkinSpec.liveCadenceAdmitted_notify_zero_false
+        - BirkinSpec.liveCadenceAdmitted_notify_exceeds_max_false
+        - BirkinSpec.liveCadenceAdmitted_sound
+        - BirkinSpec.silentStreakNeedsNudge_noninteractive_false
+        - BirkinSpec.silentStreakNeedsNudge_below_rounds_false
+        - BirkinSpec.silentStreakNeedsNudge_below_elapsed_false
+        - BirkinSpec.silentStreakNeedsNudge_triggers_iff
 
 workflow:
   enabled_contracts:
