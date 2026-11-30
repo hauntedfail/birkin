@@ -14,6 +14,7 @@ import BirkinSpec.StageAdmission
 import BirkinSpec.ReviewClosure
 import BirkinSpec.OpsAdmission
 import BirkinSpec.DeliveryWorkflow
+import BirkinSpec.LoopConvergence
 import BirkinSpec.TypographyContract
 
 namespace BirkinSpec
@@ -405,6 +406,59 @@ theorem evalTypography_rejected_nonempty {ev : TypographyEvidence}
     (h : typographyAdmitted ev = false) :
     (evalTypography ev).reasons ≠ [] := by
   unfold evalTypography
+  rw [h]
+  exact finalizeVerdict_rejected_nonempty _ _
+
+/-! ## 9. PR CI & Review Convergence Loop Diagnostics -/
+
+def evalLoop (ev : LoopEvidence) : Verdict :=
+  let ok := loopConverged ev
+  let reasons :=
+    (if !ev.cleanTree then
+      ["[LOOP_DIRTY_TREE] Working tree has uncommitted changes; commit and verify before converging."]
+     else [])
+    ++ (if !ev.receiptsVerified then
+      ["[LOOP_RECEIPTS_MISSING] Missing passing revision-pinned Birkin receipts for current HEAD."]
+     else [])
+    ++ (if !ev.prExists then
+      ["[LOOP_PR_MISSING] No Pull Request found for current branch/HEAD; push and open a PR."]
+     else [])
+    ++ (if ev.prExists && !ev.prOpenOrMerged then
+      ["[LOOP_PR_CLOSED] Pull Request is closed without merge; reopen or open a fresh PR."]
+     else [])
+    ++ (if ev.prExists && !ev.prHeadMatches then
+      ["[LOOP_PR_HEAD_MISMATCH] Pull Request head SHA does not match current local HEAD; push latest commits."]
+     else [])
+    ++ (if ev.requireCi && ev.ciFailed > 0 then
+      [s!"[LOOP_CI_FAILED] {ev.ciFailed} CI check(s) failed on PR HEAD; inspect failed logs, fix, and push."]
+     else [])
+    ++ (if ev.requireCi && ev.ciPending > 0 then
+      [s!"[LOOP_CI_PENDING] {ev.ciPending} CI check(s) still queued or in progress on PR HEAD."]
+     else [])
+    ++ (if ev.requireCi && ev.ciChecksObserved == 0 then
+      ["[LOOP_CI_NO_CHECKS] Zero CI checks observed on PR HEAD; wait for CI registration or verify workflow triggers."]
+     else [])
+    ++ (if ev.requireZeroUnresolved && !ev.reviewsObserved then
+      ["[LOOP_REVIEWS_UNOBSERVED] Pull Request review state was not completely observed (API rate-limited, 404, or unavailable); cannot admit while reviews are required."]
+     else [])
+    ++ (if ev.requireZeroUnresolved && ev.changesRequested > 0 then
+      [s!"[LOOP_CHANGES_REQUESTED] {ev.changesRequested} reviewer(s) currently request changes on PR."]
+     else [])
+    ++ (if ev.requireZeroUnresolved && ev.unresolvedReviews > 0 then
+      [s!"[LOOP_UNRESOLVED_REVIEWS] {ev.unresolvedReviews} unresolved review finding(s) remain on PR HEAD."]
+     else [])
+    ++ (if ev.rateLimited && !ev.allowRateLimited then
+      ["[LOOP_RATE_LIMITED] GitHub API or automated reviewer rate limit reached (fail-closed; retry later or pass --allow-rate-limited)."]
+     else [])
+  finalizeVerdict ok reasons "PR loop failed BirkinSpec.loopConverged"
+
+theorem evalLoop_admitted_eq (ev : LoopEvidence) :
+    (evalLoop ev).admitted = loopConverged ev :=
+  finalizeVerdict_admitted _ _ _
+
+theorem evalLoop_rejected_nonempty {ev : LoopEvidence} (h : loopConverged ev = false) :
+    (evalLoop ev).reasons ≠ [] := by
+  unfold evalLoop
   rw [h]
   exact finalizeVerdict_rejected_nonempty _ _
 

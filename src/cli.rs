@@ -8,6 +8,7 @@ use crate::drift::verify_drift;
 use crate::falsify_cli::{handle_falsify, FalsifyArgs};
 use crate::hook_cli::{dispatch_hook, HookAction};
 use crate::live::verify_live;
+use crate::loop_cli::{handle_loop, LoopArgs};
 use crate::model_sync::{format_model_sync_human, sync_provider_models, ModelSyncMode};
 use crate::models::RuntimePolicy;
 use crate::ops_cli::{
@@ -125,6 +126,8 @@ pub enum Commands {
     },
     /// Inject isolated code mutants and verify that tests/proofs kill them
     Falsify(FalsifyArgs),
+    /// Verify PR CI & review convergence via Lean 4 kernel (optionally polling until CI settles)
+    Loop(LoopArgs),
     /// Run narrow semantic rules against diffs or files
     Review {
         #[command(flatten)]
@@ -435,6 +438,7 @@ pub fn dispatch(cli: Cli) -> i32 {
             common.as_json,
         ),
         Commands::Falsify(args) => handle_falsify(&args),
+        Commands::Loop(args) => handle_loop(&args),
         Commands::Review {
             common,
             staged,
