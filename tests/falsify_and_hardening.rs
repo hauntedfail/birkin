@@ -5,19 +5,56 @@
 //! - Pre-tool weakening guards (`.birkin/config.yaml` proof toggles and `.lean` shortcuts)
 //! - Precompiled prelude `.olean` + content-addressed proof cache (`--no-cache` bypass)
 
-use birkin::constants::{EXIT_PASS, EXIT_STATIC};
+use birkin::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use birkin::falsify::run_falsify;
 use birkin::guides::build_readiness_scorecard;
 use birkin::hooks::render_hermes_plugin_init_py;
 use birkin::ledger::{append_receipt, read_receipts, resolve_ledger_path};
 use birkin::pre_tool_guard::evaluate_pre_tool_call;
 use birkin::project_models::load_project_spec;
+use birkin::proof_models::{LeanProjectSpec, ProofsSpec};
 use birkin::prove::run_prove_with_options;
+use birkin::prove_cache::{
+    audit_lean_project_bindings, detect_lean_version_in, hash_lean_project_inputs,
+};
 use serde_json::{json, Map};
+use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use tempfile::TempDir;
+
+static ENV_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
+
+struct EnvGuard {
+    saved: Vec<(&'static str, Option<OsString>)>,
+}
+
+impl EnvGuard {
+    fn set(vars: &[(&'static str, Option<&Path>)]) -> Self {
+        let mut saved = Vec::with_capacity(vars.len());
+        for (k, v) in vars {
+            saved.push((*k, std::env::var_os(k)));
+            match v {
+                Some(p) => std::env::set_var(k, p),
+                None => std::env::remove_var(k),
+            }
+        }
+        Self { saved }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (k, prev) in self.saved.drain(..) {
+            match prev {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+}
 
 fn git_init_commit(root: &Path) {
     for args in [
@@ -98,19 +135,25 @@ telemetry:
 
 #[test]
 fn pre_tool_guard_blocks_proof_weakening_and_lean_shortcuts() {
-    // Negative: weakening require_zero_sorry in .birkin/config.yaml
-    let d1 = evaluate_pre_tool_call(
-        "patch",
-        &json!({
-            "path": "/repo/.birkin/config.yaml",
-            "new_string": "proofs:\n  require_zero_sorry: false\n"
-        }),
-        None,
-        None,
-        &[],
-    );
-    assert!(d1.is_blocked(), "must block require_zero_sorry: false");
-    assert_eq!(d1.rule.as_deref(), Some("PRETOOL_BIRKIN_PROOF_WEAKENING"));
+    // Negative: weakening require_zero_sorry in block, flow mapping, and quoted key forms
+    for snippet in [
+        "proofs:\n  require_zero_sorry: false\n",
+        "proofs: { require_zero_sorry: false }\n",
+        "proofs: { a: true, \"prove_architecture\": false }\n",
+    ] {
+        let d1 = evaluate_pre_tool_call(
+            "patch",
+            &json!({
+                "path": "/repo/.birkin/config.yaml",
+                "new_string": snippet
+            }),
+            None,
+            None,
+            &[],
+        );
+        assert!(d1.is_blocked(), "must block weakening snippet: {snippet}");
+        assert_eq!(d1.rule.as_deref(), Some("PRETOOL_BIRKIN_PROOF_WEAKENING"));
+    }
 
     // Negative: inserting sorry / native_decide / custom axiom into .lean
     for snippet in [
@@ -202,8 +245,18 @@ proofs:
 
 #[test]
 fn prove_uses_precompiled_prelude_and_content_addressed_cache() {
+    let _lock = ENV_MUTEX.get_or_init(|| Mutex::new(())).lock().unwrap();
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
+    if detect_lean_version_in(root).is_none() {
+        return;
+    }
+    let cache_dir = TempDir::new().unwrap();
+    let _env = EnvGuard::set(&[
+        ("BIRKIN_CACHE_DIR", Some(cache_dir.path())),
+        ("BIRKIN_NO_CACHE", None),
+    ]);
+
     fs::create_dir_all(root.join(".birkin")).unwrap();
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(root.join("src/a.py"), "A = 1\n").unwrap();
@@ -225,22 +278,152 @@ proofs:
     .unwrap();
 
     let (spec, _) = load_project_spec(root, None).unwrap();
-    // Cold verify (--no-cache)
+    // Cold verify (--no-cache) must bypass both result and prelude caches
     let cold = run_prove_with_options(root, &spec, None, true, false);
     assert_eq!(cold.exit_code, EXIT_PASS, "cold findings={:?}", cold.findings);
     assert_eq!(cold.cache_hits, 0);
+    assert!(!cold.prelude_cached);
 
-    // Warm verify: first populates cache, second hits cache
+    // Warm verify: first populates empty hermetic cache, second hits both
     let populate = run_prove_with_options(root, &spec, None, true, true);
     assert_eq!(populate.exit_code, EXIT_PASS);
+    assert_eq!(populate.cache_hits, 0, "first cached run must populate fresh cache");
     let warm = run_prove_with_options(root, &spec, None, true, true);
     assert_eq!(warm.exit_code, EXIT_PASS);
     assert!(warm.cache_hits >= 1, "expected proof cache hit on second run");
+    assert!(warm.prelude_cached, "expected prelude cache hit on second run");
 }
 
 #[test]
 fn hermes_plugin_pre_verify_handles_dirty_cwd_and_fail_closed_exceptions() {
     let rendered = render_hermes_plugin_init_py("/usr/local/bin/birkin");
     assert!(rendered.contains("git\", \"-C\", str(cwd_root), \"status\", \"--porcelain\""));
+    assert!(rendered.contains("git status failed"));
+    assert!(rendered.contains("git status inspection failed"));
     assert!(rendered.contains("Birkin pre-complete hook failed"));
+}
+
+#[test]
+fn falsify_enforces_workspace_bounds_target_baselines_and_min_kill_rate() {
+    let outside = TempDir::new().unwrap();
+    let outside_file = outside.path().join("external.py");
+    fs::write(&outside_file, "X = (1 === 1)\n").unwrap();
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join(".birkin")).unwrap();
+    fs::write(root.join("app.py"), "A = 1\nB = 2\n").unwrap();
+    fs::write(root.join("check_a.py"), "import app\nassert app.A == 1\n").unwrap();
+    fs::write(root.join("always_fail.py"), "raise SystemExit(1)\n").unwrap();
+    fs::write(
+        root.join(".birkin/config.yaml"),
+        r#"version: 1
+project:
+  name: falsify-bounds
+  languages: [python]
+proofs:
+  prove_architecture: false
+  falsify:
+    verify_cmd: "python3 check_a.py"
+    min_kill_rate_pct: 50
+    targets:
+      - id: kill-a
+        file: app.py
+        find: "A = 1"
+        replace: "A = 9"
+      - id: survive-b
+        file: app.py
+        find: "B = 2"
+        replace: "B = 9"
+"#,
+    )
+    .unwrap();
+
+    let (mut spec, _) = load_project_spec(root, None).unwrap();
+    // 1/2 killed = 50% meets min_kill_rate_pct=50 -> PASS with warning finding
+    let half_ok = run_falsify(root, &spec, None, &[], 10, None, Some(30));
+    assert_eq!(half_ok.exit_code, EXIT_PASS, "findings={:?}", half_ok.findings);
+    assert_eq!(half_ok.kill_rate_pct, 50);
+    assert!(half_ok
+        .findings
+        .iter()
+        .all(|f| f.rule != "FALSIFY_MUTANT_SURVIVED" || f.severity == "warning"));
+
+    // Same mutants with min_kill_rate=100 -> FAIL with error finding
+    let strict_fail = run_falsify(root, &spec, None, &[], 10, Some(100), Some(30));
+    assert_eq!(strict_fail.exit_code, EXIT_STATIC);
+    assert!(strict_fail
+        .findings
+        .iter()
+        .any(|f| f.rule == "FALSIFY_MUTANT_SURVIVED" && f.severity == "error"));
+
+    // Out-of-range overrides rejected before execution
+    assert_eq!(run_falsify(root, &spec, None, &[], 10, Some(101), Some(30)).exit_code, EXIT_TOOL_ERROR);
+    assert_eq!(run_falsify(root, &spec, None, &[], 10, Some(50), Some(0)).exit_code, EXIT_TOOL_ERROR);
+
+    // External CLI path rejected without touching external file
+    let ext = run_falsify(root, &spec, Some("python3 check_a.py"), std::slice::from_ref(&outside_file), 5, None, Some(30));
+    assert_eq!(ext.exit_code, EXIT_STATIC);
+    assert!(ext.findings.iter().any(|f| f.rule == "FALSIFY_TARGET_OUTSIDE_WORKSPACE"));
+    assert_eq!(fs::read_to_string(&outside_file).unwrap(), "X = (1 === 1)\n");
+
+    // Target-specific failing baseline command must fail baseline instead of counting as killed
+    spec.proofs.falsify.as_mut().unwrap().targets[0].verify_cmd = Some("python3 always_fail.py".into());
+    let bad_base = run_falsify(root, &spec, None, &[], 10, None, Some(30));
+    assert_eq!(bad_base.exit_code, EXIT_STATIC);
+    assert!(!bad_base.baseline_passed);
+    assert!(bad_base.findings.iter().any(|f| f.rule == "FALSIFY_BASELINE_FAILED"));
+}
+
+#[test]
+fn bindings_audit_validation_and_cache_safety_checks() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("lean")).unwrap();
+    fs::write(
+        root.join("lean/lakefile.toml"),
+        "name = \"demo\"\n[[require]]\nname = \"ext\"\npath = \"../ext\"\n",
+    )
+    .unwrap();
+    // Local path require in lakefile.toml must conservatively disable caching
+    assert!(hash_lean_project_inputs(
+        &root.join("lean"),
+        &[],
+        &[],
+        true,
+        true,
+        4096,
+        "Lean 4.24.0"
+    )
+    .is_none());
+
+    // Blank parity_cmd rejected by ProofsSpec::validate and treated as unbound by audit
+    let mut ps = ProofsSpec::default();
+    ps.lean_projects.push(LeanProjectSpec {
+        name: "spec".into(),
+        dir: "lean".into(),
+        modules: vec![],
+        theorems: vec![],
+        bindings: vec![".".into()],
+        parity_cmd: Some("   ".into()),
+        allow_abstract: false,
+    });
+    assert!(ps.validate().is_err());
+
+    // Directory binding "." must fail with PROOF_BINDING_MISSING
+    let f = audit_lean_project_bindings(root, &ps.lean_projects[0], true, 5);
+    assert!(f.iter().any(|x| x.rule == "PROOF_BINDING_MISSING"));
+
+    // Hanging parity command must time out cleanly instead of hanging forever
+    let slow_lp = LeanProjectSpec {
+        name: "slow".into(),
+        dir: "lean".into(),
+        modules: vec![],
+        theorems: vec![],
+        bindings: vec![],
+        parity_cmd: Some("python3 -c \"import time; time.sleep(10)\"".into()),
+        allow_abstract: false,
+    };
+    let tf = audit_lean_project_bindings(root, &slow_lp, true, 1);
+    assert!(tf.iter().any(|x| x.rule == "PROOF_PARITY_TIMEOUT:slow"));
 }

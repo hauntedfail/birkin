@@ -435,7 +435,7 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
             );
         }
         let weakens_proofs = Regex::new(
-            r"(?m)^\s*(require_zero_sorry|require_standard_axioms_only|prove_architecture|require_bound_specs)\s*:\s*false\b",
+            r#"(?m)(?:^|[{,])\s*["']?(require_zero_sorry|require_standard_axioms_only|prove_architecture|require_bound_specs)["']?\s*:\s*(?:false|False|FALSE)\b"#,
         )
         .unwrap();
         if let Some(caps) = weakens_proofs.captures(content) {

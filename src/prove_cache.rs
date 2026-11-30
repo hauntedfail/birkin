@@ -14,12 +14,16 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
+use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use walkdir::WalkDir;
 
-static LEAN_VERSION_CACHE: OnceLock<Option<String>> = OnceLock::new();
+static LEAN_VERSION_BY_DIR: OnceLock<Mutex<BTreeMap<PathBuf, Option<String>>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedProofEntry {
@@ -54,36 +58,50 @@ pub fn cache_enabled(no_cache_flag: bool) -> bool {
     }
 }
 
-/// Detect installed `lean --version` once per process.
-pub fn detect_lean_version() -> Option<String> {
-    LEAN_VERSION_CACHE
-        .get_or_init(|| {
-            let out = Command::new("lean")
-                .arg("--version")
-                .stdin(Stdio::null())
-                .output()
-                .ok()?;
-            if !out.status.success() {
-                return None;
-            }
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if s.is_empty() {
-                None
-            } else {
-                Some(s)
-            }
-        })
-        .clone()
+/// Detect installed `lean --version` resolved from `target_dir` (cached per directory).
+pub fn detect_lean_version_in(target_dir: &Path) -> Option<String> {
+    let key = fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
+    let map = LEAN_VERSION_BY_DIR.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Ok(guard) = map.lock() {
+        if let Some(cached) = guard.get(&key) {
+            return cached.clone();
+        }
+    }
+    let probed = (|| {
+        let out = Command::new("lean")
+            .arg("--version")
+            .current_dir(&key)
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() { None } else { Some(s) }
+    })();
+    if let Ok(mut guard) = map.lock() {
+        guard.insert(key, probed.clone());
+    }
+    probed
 }
 
-/// Ensure `BirkinProofPrelude.olean` is compiled once per `(lean_version, prelude_src)`.
+/// Detect installed `lean --version` from the current working directory.
+pub fn detect_lean_version() -> Option<String> {
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    detect_lean_version_in(&cwd)
+}
+
+/// Ensure `BirkinProofPrelude.olean` is compiled once per `(lean_version, prelude_src)`,
+/// resolving the Lean toolchain from `target_dir`.
 ///
 /// Returns `(prelude_dir, prelude_hash, was_cache_hit)`.
 pub fn ensure_precompiled_prelude(
+    target_dir: &Path,
     prelude_src: &str,
     memory_limit_mb: u64,
 ) -> Result<(PathBuf, String, bool), String> {
-    let lean_ver = detect_lean_version()
+    let lean_ver = detect_lean_version_in(target_dir)
         .ok_or_else(|| "Required executable 'lean' not found in PATH".to_string())?;
     let key_material = format!("prelude-v1\n{lean_ver}\n{prelude_src}");
     let hash = sha256_hex(key_material.as_bytes());
@@ -117,7 +135,7 @@ pub fn ensure_precompiled_prelude(
 
     let out = Command::new("lean")
         .args(&args)
-        .current_dir(&dir)
+        .current_dir(target_dir)
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("Failed spawning lean for prelude compilation: {e}"))?;
@@ -173,7 +191,55 @@ pub fn generated_obligation_cache_key(
     format!("{:x}", h.finalize())
 }
 
+fn lakefile_has_local_path_dependency(filename: &str, content: &str) -> bool {
+    if filename == "lakefile.toml" {
+        let mut in_require = false;
+        for raw_line in content.lines() {
+            let line = raw_line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') {
+                in_require = line.starts_with("[[require]]") || line.starts_with("[require");
+                continue;
+            }
+            if in_require
+                && (line.starts_with("path ") || line.starts_with("path="))
+                && line.contains('=')
+            {
+                return true;
+            }
+            if line.starts_with("require") && line.contains("path") && line.contains('=') {
+                return true;
+            }
+        }
+        return false;
+    }
+    if filename == "lakefile.lean" {
+        let cleaned: String = content
+            .lines()
+            .map(|l| l.split("--").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tokens: Vec<&str> = cleaned.split_whitespace().collect();
+        for i in 0..tokens.len() {
+            if tokens[i] == "require" {
+                let window = &tokens[i + 1..(i + 12).min(tokens.len())];
+                if let Some(pos) = window.iter().position(|t| *t == "from") {
+                    if let Some(next) = window.get(pos + 1) {
+                        if *next != "git" {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Hash all Lean sources and Lake manifests inside a custom Lean project directory.
+/// Returns `None` conservatively if symlinks, walk errors, or local path dependencies exist.
 pub fn hash_lean_project_inputs(
     project_dir: &Path,
     modules: &[String],
@@ -209,12 +275,16 @@ pub fn hash_lean_project_inputs(
     }
 
     let mut files = Vec::new();
-    for entry in WalkDir::new(project_dir)
+    for entry_res in WalkDir::new(project_dir)
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|e| e.file_name().to_str() != Some(".lake"))
-        .filter_map(Result::ok)
     {
+        let entry = entry_res.ok()?;
+        if entry.path_is_symlink() {
+            // Symlink targets may live outside project_dir; disable caching conservatively.
+            return None;
+        }
         if !entry.file_type().is_file() {
             continue;
         }
@@ -234,6 +304,13 @@ pub fn hash_lean_project_inputs(
     for f in files {
         let rel = f.strip_prefix(project_dir).unwrap_or(&f);
         let bytes = fs::read(&f).ok()?;
+        let name = f.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name == "lakefile.toml" || name == "lakefile.lean" {
+            let text = String::from_utf8_lossy(&bytes);
+            if lakefile_has_local_path_dependency(name, &text) {
+                return None;
+            }
+        }
         h.update(b"F:");
         h.update(rel.to_string_lossy().as_bytes());
         h.update(b"\0");
@@ -275,14 +352,109 @@ pub fn store_proof_cache(
     }
 }
 
+enum ParityRunResult {
+    Finished { ok: bool, code: Option<i32>, stdout: String, stderr: String },
+    TimedOut,
+    SpawnError(String),
+}
+
+fn run_parity_with_timeout(cmd: &str, cwd: &Path, timeout_secs: u64) -> ParityRunResult {
+    #[cfg(unix)]
+    let mut command = {
+        let mut c = Command::new("sh");
+        c.args(["-c", cmd]);
+        c
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", cmd]);
+        c
+    };
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = match command
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return ParityRunResult::SpawnError(e.to_string()),
+    };
+
+    let out_pipe = child.stdout.take();
+    let err_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = out_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = err_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = out_thread.join().unwrap_or_default();
+                let stderr = err_thread.join().unwrap_or_default();
+                return ParityRunResult::Finished {
+                    ok: status.success(),
+                    code: status.code(),
+                    stdout,
+                    stderr,
+                };
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    #[cfg(unix)]
+                    unsafe {
+                        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+                    }
+                    #[cfg(windows)]
+                    {
+                        let _ = Command::new("taskkill")
+                            .args(["/F", "/T", "/PID", &child.id().to_string()])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status();
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return ParityRunResult::TimedOut;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return ParityRunResult::SpawnError(e.to_string());
+            }
+        }
+    }
+}
+
 /// Audit whether a custom Lean project is bound to executable code via `bindings` / `parity_cmd`.
 pub fn audit_lean_project_bindings(
     resolved_root: &Path,
     lp: &LeanProjectSpec,
     require_bound_specs: bool,
+    timeout_secs: u64,
 ) -> Vec<ProjectFinding> {
     let mut findings = Vec::new();
-    if !lp.allow_abstract && lp.bindings.is_empty() && lp.parity_cmd.is_none() {
+    let has_bindings = lp.bindings.iter().any(|b| !b.trim().is_empty());
+    let has_parity = lp.parity_cmd.as_deref().is_some_and(|c| !c.trim().is_empty());
+    if !lp.allow_abstract && !has_bindings && !has_parity {
         findings.push(ProjectFinding {
             rule: "PROOF_UNBOUND_SPEC".into(),
             category: "proof".into(),
@@ -298,14 +470,19 @@ pub fn audit_lean_project_bindings(
         });
     }
     for rel in &lp.bindings {
-        if !resolved_root.join(rel).exists() {
+        let trimmed = rel.trim();
+        let target = resolved_root.join(trimmed);
+        if trimmed.is_empty() || !target.is_file() {
             findings.push(ProjectFinding {
                 rule: "PROOF_BINDING_MISSING".into(),
                 category: "proof".into(),
                 severity: "error".into(),
                 file: Some(rel.clone()),
                 line: None,
-                message: format!("Lean project '{}' binding path '{}' does not exist.", lp.name, rel),
+                message: format!(
+                    "Lean project '{}' binding path '{}' is not an existing file.",
+                    lp.name, rel
+                ),
                 remediation: "Fix proofs.lean_projects[].bindings to point to real source/parity test files.".into(),
                 details: BTreeMap::new(),
             });
@@ -314,18 +491,10 @@ pub fn audit_lean_project_bindings(
     if let Some(ref cmd) = lp.parity_cmd {
         let trimmed = cmd.trim();
         if !trimmed.is_empty() {
-            #[cfg(unix)]
-            let out = Command::new("sh").args(["-c", trimmed]).current_dir(resolved_root).stdin(Stdio::null()).output();
-            #[cfg(windows)]
-            let out = Command::new("cmd").args(["/C", trimmed]).current_dir(resolved_root).stdin(Stdio::null()).output();
-            match out {
-                Ok(o) if o.status.success() => {}
-                Ok(o) => {
-                    let msg = format!(
-                        "{} {}",
-                        String::from_utf8_lossy(&o.stdout).trim(),
-                        String::from_utf8_lossy(&o.stderr).trim()
-                    );
+            match run_parity_with_timeout(trimmed, resolved_root, timeout_secs) {
+                ParityRunResult::Finished { ok: true, .. } => {}
+                ParityRunResult::Finished { code, stdout, stderr, .. } => {
+                    let msg = format!("{} {}", stdout.trim(), stderr.trim());
                     let snippet: String = msg.chars().take(300).collect();
                     findings.push(ProjectFinding {
                         rule: format!("PROOF_PARITY_FAILED:{}", lp.name),
@@ -334,15 +503,30 @@ pub fn audit_lean_project_bindings(
                         file: Some(lp.dir.clone()),
                         line: None,
                         message: format!(
-                            "Differential parity command `{trimmed}` failed for '{}' (exit {:?}): {snippet}",
+                            "Differential parity command `{trimmed}` failed for '{}' (exit {code:?}): {snippet}",
                             lp.name,
-                            o.status.code()
                         ),
                         remediation: "Restore parity between the Lean specification and executable implementation.".into(),
                         details: BTreeMap::new(),
                     });
                 }
-                Err(e) => {
+                ParityRunResult::TimedOut => {
+                    findings.push(ProjectFinding {
+                        rule: format!("PROOF_PARITY_TIMEOUT:{}", lp.name),
+                        category: "proof".into(),
+                        severity: "error".into(),
+                        file: Some(lp.dir.clone()),
+                        line: None,
+                        message: format!(
+                            "Differential parity command `{trimmed}` timed out after {}s for '{}'.",
+                            timeout_secs.max(1),
+                            lp.name
+                        ),
+                        remediation: "Keep parity checks bounded or raise proofs.timeout_seconds.".into(),
+                        details: BTreeMap::new(),
+                    });
+                }
+                ParityRunResult::SpawnError(e) => {
                     findings.push(ProjectFinding {
                         rule: format!("PROOF_PARITY_ERROR:{}", lp.name),
                         category: "proof".into(),

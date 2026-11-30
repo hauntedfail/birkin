@@ -54,6 +54,17 @@ fn load_or_detect(
 }
 
 pub fn handle_falsify(args: &FalsifyArgs) -> i32 {
+    if let Some(rate) = args.min_kill_rate {
+        if rate > 100 {
+            eprintln!("ERROR: --min-kill-rate must be between 0 and 100 (got {rate})");
+            return EXIT_TOOL_ERROR;
+        }
+    }
+    if let Some(0) = args.timeout {
+        eprintln!("ERROR: --timeout must be a positive integer");
+        return EXIT_TOOL_ERROR;
+    }
+
     let (repo_root, spec, spec_path) = match load_or_detect(&args.path, args.spec.as_deref()) {
         Ok(v) => v,
         Err(e) => {

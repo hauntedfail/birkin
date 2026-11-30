@@ -12,7 +12,7 @@ use crate::prove_audit::{
     verify_lean_project_with_cache, ProcResult,
 };
 use crate::prove_cache::{
-    audit_lean_project_bindings, cache_enabled, detect_lean_version, ensure_precompiled_prelude,
+    audit_lean_project_bindings, cache_enabled, detect_lean_version_in, ensure_precompiled_prelude,
     generated_obligation_cache_key, lookup_proof_cache, store_proof_cache,
 };
 use crate::prove_data::extract_data_relations_facts;
@@ -194,18 +194,22 @@ fn write_obligation_file(
         if let Some(parent) = target.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        fs::write(&target, source).map_err(|err| {
-            Box::new(ProjectFinding {
-                rule: "PROOF_EMIT_IO_ERROR".into(),
-                category: "proof".into(),
-                severity: "error".into(),
-                file: Some(target.to_string_lossy().into_owned()),
-                line: None,
-                message: format!("Failed writing generated Lean obligation: {err}"),
-                remediation: "Check permissions for --emit or proofs.emit_path.".into(),
-                details: BTreeMap::new(),
-            })
-        })?;
+        let tmp_target = target.with_extension(format!("lean.{}.tmp", std::process::id()));
+        fs::write(&tmp_target, source)
+            .and_then(|_| fs::rename(&tmp_target, &target))
+            .map_err(|err| {
+                let _ = fs::remove_file(&tmp_target);
+                Box::new(ProjectFinding {
+                    rule: "PROOF_EMIT_IO_ERROR".into(),
+                    category: "proof".into(),
+                    severity: "error".into(),
+                    file: Some(target.to_string_lossy().into_owned()),
+                    line: None,
+                    message: format!("Failed writing generated Lean obligation: {err}"),
+                    remediation: "Check permissions for --emit or proofs.emit_path.".into(),
+                    details: BTreeMap::new(),
+                })
+            })?;
         let display = target.to_string_lossy().into_owned();
         return Ok((target, Some(display), None));
     }
@@ -334,9 +338,10 @@ pub fn run_prove_with_options(
 
     let wants_emit = emit_override.is_some() || spec.proofs.emit_path.is_some();
     let effective_mem = crate::proof_models::effective_lean_memory_mb(spec.proofs.memory_limit_mb);
+    let eff_mem_key = effective_mem.unwrap_or(0);
     let allow_cache = use_cache && cache_enabled(false) && effective_mem.map(|m| m >= 64).unwrap_or(true);
-    let prelude_info = if has_generated && !wants_emit && effective_mem.map(|m| m >= 64).unwrap_or(true) {
-        ensure_precompiled_prelude(LEAN_PRELUDE, spec.proofs.memory_limit_mb).ok()
+    let prelude_info = if has_generated && !wants_emit && allow_cache {
+        ensure_precompiled_prelude(&resolved_root, LEAN_PRELUDE, eff_mem_key).ok()
     } else {
         None
     };
@@ -346,7 +351,7 @@ pub fn run_prove_with_options(
 
     let mut custom_projects = Vec::new();
     std::thread::scope(|scope| {
-        let gen_handle = if has_generated {
+        let mut gen_handle = if has_generated {
             let root_ref = &resolved_root;
             let edges_ref = &layer_edges;
             let imps_ref = &scoped_imports;
@@ -378,13 +383,13 @@ pub fn run_prove_with_options(
                             ob.ui_uniformity_proved,
                             ob.data_relations_proved,
                         );
-                        let lean_ver = if allow_cache { detect_lean_version() } else { None };
+                        let lean_ver = if allow_cache { detect_lean_version_in(root_ref) } else { None };
                         let p_hash = pre_ref.map(|(_, h, _)| h.as_str()).unwrap_or("inline");
                         let ckey = lean_ver.as_deref().map(|v| {
                             generated_obligation_cache_key(
                                 v, p_hash, &ob.source,
                                 spec.proofs.require_standard_axioms_only,
-                                spec.proofs.memory_limit_mb,
+                                eff_mem_key,
                             )
                         });
                         if let Some(ref key) = ckey {
@@ -405,15 +410,19 @@ pub fn run_prove_with_options(
                             }
                             Ok((lean_path, emitted, _tmp_guard)) => {
                                 g_emitted = emitted;
-                                let mut lean_args = crate::proof_models::lean_memory_args(spec.proofs.memory_limit_mb);
+                                let mut lean_args: Vec<String> = effective_mem
+                                    .map(|mb| vec!["-M".into(), mb.to_string()])
+                                    .unwrap_or_default();
                                 lean_args.push(lean_path.to_string_lossy().into_owned());
                                 let refs: Vec<&str> = lean_args.iter().map(String::as_str).collect();
                                 let lp_val = pre_ref.map(|(dir, _, _)| {
-                                    let b = dir.to_string_lossy().into_owned();
-                                    match std::env::var("LEAN_PATH") {
-                                        Ok(ex) if !ex.is_empty() => format!("{b}:{ex}"),
-                                        _ => b,
+                                    let mut paths = vec![dir.clone()];
+                                    if let Some(existing) = std::env::var_os("LEAN_PATH") {
+                                        paths.extend(std::env::split_paths(&existing).filter(|p| !p.as_os_str().is_empty()));
                                     }
+                                    std::env::join_paths(&paths)
+                                        .map(|os| os.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|_| dir.to_string_lossy().into_owned())
                                 });
                                 let env_vec: Vec<(&str, &str)> = lp_val.as_deref().map(|v| vec![("LEAN_PATH", v)]).unwrap_or_default();
                                 match run_lean_process_with_env("lean", &refs, root_ref, None, spec.proofs.timeout_seconds, &env_vec) {
@@ -481,45 +490,82 @@ pub fn run_prove_with_options(
             None
         };
 
+        // When emitting a generated Lean file, wait for it before starting custom Lake builds
+        // so custom projects importing the emitted module never observe a missing/partial file.
+        let mut gen_result = if wants_emit {
+            gen_handle.take().map(|gh| gh.join())
+        } else {
+            None
+        };
+
         let mut custom_handles = Vec::new();
         if has_custom {
             for lp in &spec.proofs.lean_projects {
                 let root_ref = &resolved_root;
-                custom_handles.push(scope.spawn(move || {
+                let proj_name = lp.name.clone();
+                let handle = scope.spawn(move || {
                     let mut p_ax = BTreeMap::new();
                     let mut p_th = Vec::new();
                     let (c, mut pf, meta) = verify_lean_project_with_cache(root_ref, lp, spec, &mut p_ax, &mut p_th, use_cache);
-                    pf.extend(audit_lean_project_bindings(root_ref, lp, spec.proofs.require_bound_specs));
+                    pf.extend(audit_lean_project_bindings(root_ref, lp, spec.proofs.require_bound_specs, spec.proofs.timeout_seconds));
                     (c, pf, meta, p_ax, p_th)
-                }));
+                });
+                custom_handles.push((proj_name, handle));
             }
         }
 
-        if let Some(gh) = gen_handle {
-            if let Ok((gc, gf, gt, ga, ge, ghit, gm)) = gh.join() {
-                codes.extend(gc);
-                findings.extend(gf);
-                theorems_proved.extend(gt);
-                axioms_audited.extend(ga);
-                emitted_path = ge;
-                if ghit { cache_hits += 1; }
-                architecture_dag_proved = gm.0;
-                layer_edges_proved = gm.1;
-                forbidden_imports_proved = gm.2;
-                state_machine_ids = gm.3;
-                policy_ids = gm.4;
-                ui_uniformity_proved = gm.5;
-                data_relations_proved = gm.6;
+        if gen_result.is_none() {
+            gen_result = gen_handle.take().map(|gh| gh.join());
+        }
+        if let Some(res) = gen_result {
+            match res {
+                Ok((gc, gf, gt, ga, ge, ghit, gm)) => {
+                    codes.extend(gc);
+                    findings.extend(gf);
+                    theorems_proved.extend(gt);
+                    axioms_audited.extend(ga);
+                    emitted_path = ge;
+                    if ghit { cache_hits += 1; }
+                    architecture_dag_proved = gm.0;
+                    layer_edges_proved = gm.1;
+                    forbidden_imports_proved = gm.2;
+                    state_machine_ids = gm.3;
+                    policy_ids = gm.4;
+                    ui_uniformity_proved = gm.5;
+                    data_relations_proved = gm.6;
+                }
+                Err(_) => {
+                    codes.push(EXIT_TOOL_ERROR);
+                    findings.push(ProjectFinding {
+                        rule: "PROOF_WORKER_PANIC".into(), category: "proof".into(), severity: "error".into(),
+                        file: None, line: None,
+                        message: "Generated Lean proof worker panicked unexpectedly.".into(),
+                        remediation: "Re-run `birkin prove --no-cache` and inspect stack trace.".into(),
+                        details: BTreeMap::new(),
+                    });
+                }
             }
         }
-        for ch in custom_handles {
-            if let Ok((c, pf, meta, pa, pt)) = ch.join() {
-                codes.push(c);
-                findings.extend(pf);
-                if meta["cached"].as_bool().unwrap_or(false) { cache_hits += 1; }
-                axioms_audited.extend(pa);
-                theorems_proved.extend(pt);
-                custom_projects.push(meta);
+        for (proj_name, ch) in custom_handles {
+            match ch.join() {
+                Ok((c, pf, meta, pa, pt)) => {
+                    codes.push(c);
+                    findings.extend(pf);
+                    if meta["cached"].as_bool().unwrap_or(false) { cache_hits += 1; }
+                    axioms_audited.extend(pa);
+                    theorems_proved.extend(pt);
+                    custom_projects.push(meta);
+                }
+                Err(_) => {
+                    codes.push(EXIT_TOOL_ERROR);
+                    findings.push(ProjectFinding {
+                        rule: format!("PROOF_WORKER_PANIC:{proj_name}"), category: "proof".into(), severity: "error".into(),
+                        file: None, line: None,
+                        message: format!("Custom Lean project worker '{proj_name}' panicked unexpectedly."),
+                        remediation: "Re-run `birkin prove --no-cache` and inspect stack trace.".into(),
+                        details: BTreeMap::new(),
+                    });
+                }
             }
         }
     });

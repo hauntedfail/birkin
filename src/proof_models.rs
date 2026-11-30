@@ -485,6 +485,25 @@ impl ProofsSpec {
             if lp.dir.trim().is_empty() {
                 return Err(format!("Lean project '{name}' must declare a non-empty dir"));
             }
+            if let Some(ref cmd) = lp.parity_cmd {
+                if cmd.trim().is_empty() {
+                    return Err(format!(
+                        "Lean project '{name}' parity_cmd must be non-empty when set"
+                    ));
+                }
+            }
+        }
+
+        if let Some(ref falsify) = self.falsify {
+            if falsify.min_kill_rate_pct > 100 {
+                return Err(format!(
+                    "proofs.falsify.min_kill_rate_pct must be between 0 and 100 (got {})",
+                    falsify.min_kill_rate_pct
+                ));
+            }
+            if falsify.timeout_seconds == 0 {
+                return Err("proofs.falsify.timeout_seconds must be a positive integer".into());
+            }
         }
 
         if let Some(ref ui) = self.ui_uniformity {

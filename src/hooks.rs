@@ -515,18 +515,20 @@ def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, fina
         if root is not None and str(root.resolve()) not in seen:
             seen.add(str(root.resolve()))
             roots.append(root)
+    failures: list[str] = []
     if not roots:
         cwd_root = _find_birkin_repo_root(Path.cwd())
         if cwd_root is not None:
             try:
                 gs = subprocess.run(["git", "-C", str(cwd_root), "status", "--porcelain"], capture_output=True, text=True, timeout=3, check=False)
-                if gs.returncode == 0 and gs.stdout.strip():
+                if gs.returncode != 0:
+                    failures.append(f"{{cwd_root.name}}: git status failed (exit {{gs.returncode}}); cannot confirm clean tree.")
+                elif gs.stdout.strip():
                     roots.append(cwd_root)
-            except Exception:
-                pass
-    if not roots and not changed_paths:
+            except Exception as exc:
+                failures.append(f"{{cwd_root.name}}: git status inspection failed ({{exc}}); cannot confirm clean tree.")
+    if not roots and not changed_paths and not failures:
         return None
-    failures: list[str] = []
     for root in roots:
         try:
             cmd = [birkin_bin, "hook", "pre-complete", str(root), "--require", "check,verify", "--auto-proofs", "--attempt", str(attempt)]
@@ -540,12 +542,9 @@ def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, fina
             failures.append(f"{{root.name}}: birkin hook pre-complete timed out after 25s (receipt/delivery verification incomplete).")
         except Exception as exc:
             failures.append(f"{{root.name}}: Birkin pre-complete hook failed ({{exc}})")
-    if not roots and draft.strip():
+    if not roots and not failures and draft.strip():
         try:
-            proc = subprocess.run(
-                [birkin_bin, "hook", "pre-complete", "--response-only", "--attempt", str(attempt), "--response-stdin"],
-                input=draft, capture_output=True, text=True, timeout=10, check=False,
-            )
+            proc = subprocess.run([birkin_bin, "hook", "pre-complete", "--response-only", "--attempt", str(attempt), "--response-stdin"], input=draft, capture_output=True, text=True, timeout=10, check=False)
             if proc.returncode != 0:
                 failures.append((proc.stderr or proc.stdout or "Incomplete fragment-only handoff.").strip())
         except Exception:

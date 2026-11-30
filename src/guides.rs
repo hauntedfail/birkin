@@ -445,7 +445,11 @@ pub fn build_readiness_scorecard(
         .proofs
         .lean_projects
         .iter()
-        .filter(|lp| !lp.allow_abstract && lp.bindings.is_empty() && lp.parity_cmd.is_none())
+        .filter(|lp| {
+            let has_bindings = lp.bindings.iter().any(|b| !b.trim().is_empty());
+            let has_parity = lp.parity_cmd.as_deref().is_some_and(|c| !c.trim().is_empty());
+            !lp.allow_abstract && !has_bindings && !has_parity
+        })
         .map(|lp| lp.name.as_str())
         .collect();
     let proofs_status = if !has_proof_obligations || prove_receipts == 0 {

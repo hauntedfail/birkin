@@ -7,23 +7,16 @@
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::project_models::{ProjectFinding, ProjectSpec};
 use crate::proof_models::FalsifyTargetSpec;
-use crate::prove_audit::{run_lean_process, ProcResult};
+use crate::prove_audit::{run_lean_process_with_env, ProcResult};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 use tempfile::TempDir;
 
-const SYMLINK_HEAVY_DIRS: &[&str] = &[
-    "node_modules",
-    ".lake",
-    "target",
-    ".venv",
-    "venv",
-    ".next",
-    "__pycache__",
-];
+const SKIP_EPHEMERAL_DIRS: &[&str] = &[".git", "target", ".next", "__pycache__"];
+const MAX_COPY_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MutantResult {
@@ -53,15 +46,23 @@ pub struct FalsifyOutcome {
 }
 
 fn copy_workspace_isolated(src_root: &Path, dst_root: &Path) -> Result<(), String> {
-    fn walk(src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
+    fn walk(repo_root: &Path, src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
+        if depth > MAX_COPY_DEPTH {
+            return Err(format!(
+                "Workspace directory nesting exceeds limit ({MAX_COPY_DEPTH}) at {}",
+                src.display()
+            ));
+        }
         fs::create_dir_all(dst)
             .map_err(|e| format!("Failed creating {}: {e}", dst.display()))?;
         let entries = fs::read_dir(src)
             .map_err(|e| format!("Failed reading {}: {e}", src.display()))?;
-        for entry in entries.filter_map(Result::ok) {
+        for entry in entries {
+            let entry = entry
+                .map_err(|e| format!("Failed reading entry in {}: {e}", src.display()))?;
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
-            if name_str == ".git" {
+            if SKIP_EPHEMERAL_DIRS.contains(&name_str.as_ref()) {
                 continue;
             }
             let src_path = entry.path();
@@ -72,24 +73,20 @@ fn copy_workspace_isolated(src_root: &Path, dst_root: &Path) -> Result<(), Strin
             if ft.is_symlink() {
                 #[cfg(unix)]
                 {
-                    let target = fs::read_link(&src_path)
+                    let link_target = fs::read_link(&src_path)
                         .map_err(|e| format!("Failed read_link {}: {e}", src_path.display()))?;
-                    let _ = std::os::unix::fs::symlink(target, &dst_path);
+                    if !link_target.is_absolute() {
+                        if let Ok(canon) = fs::canonicalize(&src_path) {
+                            if canon.starts_with(repo_root) {
+                                let _ = std::os::unix::fs::symlink(link_target, &dst_path);
+                            }
+                        }
+                    }
                 }
                 continue;
             }
             if ft.is_dir() {
-                if SYMLINK_HEAVY_DIRS.contains(&name_str.as_ref()) {
-                    #[cfg(unix)]
-                    {
-                        let _ = std::os::unix::fs::symlink(&src_path, &dst_path);
-                        continue;
-                    }
-                }
-                if depth > 16 {
-                    continue;
-                }
-                walk(&src_path, &dst_path, depth + 1)?;
+                walk(repo_root, &src_path, &dst_path, depth + 1)?;
             } else if ft.is_file() {
                 fs::copy(&src_path, &dst_path)
                     .map_err(|e| format!("Failed copying {}: {e}", src_path.display()))?;
@@ -97,17 +94,69 @@ fn copy_workspace_isolated(src_root: &Path, dst_root: &Path) -> Result<(), Strin
         }
         Ok(())
     }
-    walk(src_root, dst_root, 0)
+    walk(src_root, src_root, dst_root, 0)
+}
+
+fn resolve_cli_file_in_repo(resolved_root: &Path, raw: &Path) -> Result<String, String> {
+    let candidate = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        resolved_root.join(raw)
+    };
+    let canon = fs::canonicalize(&candidate).map_err(|e| {
+        format!("CLI mutation target '{}' could not be resolved: {e}", raw.display())
+    })?;
+    let rel = canon.strip_prefix(resolved_root).map_err(|_| {
+        format!(
+            "CLI mutation target '{}' escapes repository root '{}'.",
+            raw.display(),
+            resolved_root.display()
+        )
+    })?;
+    if !canon.is_file() {
+        return Err(format!("CLI mutation target '{}' is not a regular file.", raw.display()));
+    }
+    Ok(rel.to_string_lossy().replace('\\', "/"))
+}
+
+fn resolve_sandbox_target(
+    sandbox_root: &Path,
+    canon_sandbox: &Path,
+    rel: &str,
+) -> Result<PathBuf, &'static str> {
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return Err("outside");
+    }
+    let rel_path = Path::new(trimmed);
+    if rel_path.is_absolute()
+        || rel_path.components().any(|c| {
+            matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))
+        })
+    {
+        return Err("outside");
+    }
+    let candidate = sandbox_root.join(rel_path);
+    let meta = fs::symlink_metadata(&candidate).map_err(|_| "missing")?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err("outside");
+    }
+    let canon = fs::canonicalize(&candidate).map_err(|_| "missing")?;
+    if !canon.starts_with(canon_sandbox) {
+        return Err("outside");
+    }
+    Ok(canon)
 }
 
 fn run_shell_cmd(cmd: &str, cwd: &Path, timeout_secs: u64) -> ProcResult {
+    let env = [("PYTHONDONTWRITEBYTECODE", "1")];
     #[cfg(unix)]
     {
-        run_lean_process("sh", &["-c", cmd], cwd, None, timeout_secs)
+        run_lean_process_with_env("sh", &["-c", cmd], cwd, None, timeout_secs, &env)
     }
     #[cfg(windows)]
     {
-        run_lean_process("cmd", &["/C", cmd], cwd, None, timeout_secs)
+        run_lean_process_with_env("cmd", &["/C", cmd], cwd, None, timeout_secs, &env)
     }
 }
 
@@ -202,34 +251,33 @@ fn auto_discover_mutants(
     out
 }
 
+fn falsify_finding(rule: &str, severity: &str, file: &str, message: String, remediation: &str) -> ProjectFinding {
+    ProjectFinding {
+        rule: rule.into(), category: "proof".into(), severity: severity.into(),
+        file: Some(file.into()), line: None, message, remediation: remediation.into(),
+        details: BTreeMap::new(),
+    }
+}
+
+fn mutant_result(
+    target: &FalsifyTargetSpec, verify_cmd: String, status: &str, exit_code: Option<i32>, duration_ms: u64,
+) -> MutantResult {
+    MutantResult {
+        id: target.id.clone(), file: target.file.clone(), find: target.find.clone(),
+        replace: target.replace.clone(), verify_cmd, status: status.into(), exit_code, duration_ms,
+    }
+}
+
 fn error_outcome(
-    exit_code: i32,
-    baseline_cmd: String,
-    min_kill_rate_pct: u32,
-    rule: &str,
-    message: String,
-    remediation: &str,
-    started: Instant,
+    exit_code: i32, baseline_cmd: String, min_kill_rate_pct: u32, rule: &str,
+    message: String, remediation: &str, started: Instant,
 ) -> FalsifyOutcome {
     FalsifyOutcome {
-        exit_code,
-        baseline_passed: false,
-        baseline_cmd,
-        total: 0,
-        killed: 0,
-        survived: 0,
-        kill_rate_pct: 0,
-        min_kill_rate_pct,
-        mutants: Vec::new(),
+        exit_code, baseline_passed: false, baseline_cmd, total: 0, killed: 0, survived: 0,
+        kill_rate_pct: 0, min_kill_rate_pct, mutants: Vec::new(),
         findings: vec![ProjectFinding {
-            rule: rule.into(),
-            category: "proof".into(),
-            severity: "error".into(),
-            file: None,
-            line: None,
-            message,
-            remediation: remediation.into(),
-            details: BTreeMap::new(),
+            rule: rule.into(), category: "proof".into(), severity: "error".into(),
+            file: None, line: None, message, remediation: remediation.into(), details: BTreeMap::new(),
         }],
         duration_ms: started.elapsed().as_millis(),
     }
@@ -254,6 +302,20 @@ pub fn run_falsify(
         .or_else(|| spec.proofs.falsify.as_ref().map(|f| f.timeout_seconds))
         .unwrap_or(120);
 
+    if min_kill_rate_pct > 100 || timeout_secs == 0 {
+        return error_outcome(
+            EXIT_TOOL_ERROR,
+            String::new(),
+            min_kill_rate_pct,
+            "FALSIFY_INVALID_CONFIG",
+            format!(
+                "Invalid falsify settings: min_kill_rate_pct={min_kill_rate_pct} (must be 0..=100), timeout_seconds={timeout_secs} (must be > 0)."
+            ),
+            "Set min_kill_rate_pct to 0..=100 and timeout_seconds >= 1.",
+            t0,
+        );
+    }
+
     let Some(base_cmd) = default_verify_command(spec, cli_cmd) else {
         return error_outcome(
             EXIT_TOOL_ERROR,
@@ -273,15 +335,23 @@ pub fn run_falsify(
         }
     }
     if targets.is_empty() {
-        let mut candidate_files: Vec<String> = cli_files
-            .iter()
-            .map(|p| {
-                p.strip_prefix(&resolved_root)
-                    .unwrap_or(p)
-                    .to_string_lossy()
-                    .replace('\\', "/")
-            })
-            .collect();
+        let mut candidate_files: Vec<String> = Vec::new();
+        for p in cli_files {
+            match resolve_cli_file_in_repo(&resolved_root, p) {
+                Ok(rel) => candidate_files.push(rel),
+                Err(msg) => {
+                    return error_outcome(
+                        EXIT_STATIC,
+                        base_cmd,
+                        min_kill_rate_pct,
+                        "FALSIFY_TARGET_OUTSIDE_WORKSPACE",
+                        msg,
+                        "Pass only repository-relative file paths inside the target workspace.",
+                        t0,
+                    );
+                }
+            }
+        }
         if candidate_files.is_empty() {
             for lp in &spec.proofs.lean_projects {
                 candidate_files.extend(lp.bindings.iter().cloned());
@@ -332,20 +402,31 @@ pub fn run_falsify(
         );
     }
 
-    let baseline_ok = matches!(
-        run_shell_cmd(&base_cmd, sandbox_root, timeout_secs),
-        ProcResult::Finished { ok: true, .. }
-    );
-    if !baseline_ok {
-        return error_outcome(
-            EXIT_STATIC,
-            base_cmd.clone(),
-            min_kill_rate_pct,
-            "FALSIFY_BASELINE_FAILED",
-            format!("Baseline verification `{base_cmd}` failed on unmodified repository."),
-            "Fix baseline tests/proofs before running falsification.",
-            t0,
+    let canon_sandbox = fs::canonicalize(sandbox_root).unwrap_or_else(|_| sandbox_root.to_path_buf());
+    let mut baseline_cmds: Vec<String> = vec![base_cmd.clone()];
+    for target in &targets {
+        if let Some(c) = target.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if !baseline_cmds.iter().any(|existing| existing == c) {
+                baseline_cmds.push(c.to_string());
+            }
+        }
+    }
+    for bcmd in &baseline_cmds {
+        let ok = matches!(
+            run_shell_cmd(bcmd, sandbox_root, timeout_secs),
+            ProcResult::Finished { ok: true, .. }
         );
+        if !ok {
+            return error_outcome(
+                EXIT_STATIC,
+                bcmd.clone(),
+                min_kill_rate_pct,
+                "FALSIFY_BASELINE_FAILED",
+                format!("Baseline verification `{bcmd}` failed on unmodified repository."),
+                "Fix baseline tests/proofs before running falsification.",
+                t0,
+            );
+        }
     }
 
     let mut results = Vec::new();
@@ -355,59 +436,59 @@ pub fn run_falsify(
 
     for target in &targets {
         let mt0 = Instant::now();
-        let file_path = sandbox_root.join(&target.file);
         let cmd = target
             .verify_cmd
             .as_deref()
-            .filter(|s| !s.trim().is_empty())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .unwrap_or(&base_cmd)
             .to_string();
-
+        let file_path = match resolve_sandbox_target(sandbox_root, &canon_sandbox, &target.file) {
+            Ok(p) => p,
+            Err(kind) => {
+                let (rule, msg) = if kind == "outside" {
+                    (
+                        "FALSIFY_TARGET_OUTSIDE_WORKSPACE",
+                        format!("Mutation target '{}' path '{}' escapes sandbox or is not a regular file.", target.id, target.file),
+                    )
+                } else {
+                    (
+                        "FALSIFY_TARGET_MISSING",
+                        format!("Mutation target '{}' file '{}' not found.", target.id, target.file),
+                    )
+                };
+                findings.push(falsify_finding(
+                    rule,
+                    "error",
+                    &target.file,
+                    msg,
+                    "Use an existing regular file inside the repository for proofs.falsify.targets[].file.",
+                ));
+                results.push(mutant_result(target, cmd, "ERROR", None, mt0.elapsed().as_millis() as u64));
+                continue;
+            }
+        };
         let Ok(original) = fs::read_to_string(&file_path) else {
-            findings.push(ProjectFinding {
-                rule: "FALSIFY_TARGET_MISSING".into(),
-                category: "proof".into(),
-                severity: "error".into(),
-                file: Some(target.file.clone()),
-                line: None,
-                message: format!("Mutation target '{}' file '{}' not found.", target.id, target.file),
-                remediation: "Update proofs.falsify.targets[].file to an existing path.".into(),
-                details: BTreeMap::new(),
-            });
-            results.push(MutantResult {
-                id: target.id.clone(),
-                file: target.file.clone(),
-                find: target.find.clone(),
-                replace: target.replace.clone(),
-                verify_cmd: cmd,
-                status: "ERROR".into(),
-                exit_code: None,
-                duration_ms: mt0.elapsed().as_millis() as u64,
-            });
+            findings.push(falsify_finding(
+                "FALSIFY_TARGET_MISSING",
+                "error",
+                &target.file,
+                format!("Mutation target '{}' file '{}' could not be read.", target.id, target.file),
+                "Ensure proofs.falsify.targets[].file is readable UTF-8 text.",
+            ));
+            results.push(mutant_result(target, cmd, "ERROR", None, mt0.elapsed().as_millis() as u64));
             continue;
         };
 
         if !original.contains(&target.find) {
-            findings.push(ProjectFinding {
-                rule: "FALSIFY_PATTERN_NOT_FOUND".into(),
-                category: "proof".into(),
-                severity: "error".into(),
-                file: Some(target.file.clone()),
-                line: None,
-                message: format!("Mutation target '{}' pattern not found in '{}'.", target.id, target.file),
-                remediation: "Update proofs.falsify.targets[].find to match current source.".into(),
-                details: BTreeMap::new(),
-            });
-            results.push(MutantResult {
-                id: target.id.clone(),
-                file: target.file.clone(),
-                find: target.find.clone(),
-                replace: target.replace.clone(),
-                verify_cmd: cmd,
-                status: "ERROR".into(),
-                exit_code: None,
-                duration_ms: mt0.elapsed().as_millis() as u64,
-            });
+            findings.push(falsify_finding(
+                "FALSIFY_PATTERN_NOT_FOUND",
+                "error",
+                &target.file,
+                format!("Mutation target '{}' pattern not found in '{}'.", target.id, target.file),
+                "Update proofs.falsify.targets[].find to match current source.",
+            ));
+            results.push(mutant_result(target, cmd, "ERROR", None, mt0.elapsed().as_millis() as u64));
             continue;
         }
 
@@ -423,77 +504,35 @@ pub fn run_falsify(
         match outcome {
             ProcResult::Finished { ok: false, code, .. } => {
                 killed += 1;
-                results.push(MutantResult {
-                    id: target.id.clone(),
-                    file: target.file.clone(),
-                    find: target.find.clone(),
-                    replace: target.replace.clone(),
-                    verify_cmd: cmd,
-                    status: "KILLED".into(),
-                    exit_code: Some(code),
-                    duration_ms: dur,
-                });
+                results.push(mutant_result(target, cmd, "KILLED", Some(code), dur));
             }
             ProcResult::Finished { ok: true, code, .. } => {
                 survived += 1;
-                findings.push(ProjectFinding {
-                    rule: "FALSIFY_MUTANT_SURVIVED".into(),
-                    category: "proof".into(),
-                    severity: "error".into(),
-                    file: Some(target.file.clone()),
-                    line: None,
-                    message: format!(
+                findings.push(falsify_finding(
+                    "FALSIFY_MUTANT_SURVIVED",
+                    "warning",
+                    &target.file,
+                    format!(
                         "Mutant '{}' survived verification (`{cmd}` passed despite replacing `{}` -> `{}`). Proof/test suite is vacuous for this invariant.",
                         target.id, target.find.trim(), target.replace.trim()
                     ),
-                    remediation: "Bind the formal spec to real code with differential parity tests or strengthen assertions so this mutation fails verification.".into(),
-                    details: BTreeMap::new(),
-                });
-                results.push(MutantResult {
-                    id: target.id.clone(),
-                    file: target.file.clone(),
-                    find: target.find.clone(),
-                    replace: target.replace.clone(),
-                    verify_cmd: cmd,
-                    status: "SURVIVED".into(),
-                    exit_code: Some(code),
-                    duration_ms: dur,
-                });
+                    "Bind the formal spec to real code with differential parity tests or strengthen assertions so this mutation fails verification.",
+                ));
+                results.push(mutant_result(target, cmd, "SURVIVED", Some(code), dur));
             }
             ProcResult::TimedOut { .. } => {
                 killed += 1;
-                results.push(MutantResult {
-                    id: target.id.clone(),
-                    file: target.file.clone(),
-                    find: target.find.clone(),
-                    replace: target.replace.clone(),
-                    verify_cmd: cmd,
-                    status: "TIMEOUT".into(),
-                    exit_code: None,
-                    duration_ms: dur,
-                });
+                results.push(mutant_result(target, cmd, "TIMEOUT", None, dur));
             }
             ProcResult::NotFound(m) | ProcResult::SpawnError(m) => {
-                findings.push(ProjectFinding {
-                    rule: "FALSIFY_EXEC_ERROR".into(),
-                    category: "proof".into(),
-                    severity: "error".into(),
-                    file: Some(target.file.clone()),
-                    line: None,
-                    message: format!("Mutant '{}' failed to execute `{cmd}`: {m}", target.id),
-                    remediation: "Verify command executable is available on PATH.".into(),
-                    details: BTreeMap::new(),
-                });
-                results.push(MutantResult {
-                    id: target.id.clone(),
-                    file: target.file.clone(),
-                    find: target.find.clone(),
-                    replace: target.replace.clone(),
-                    verify_cmd: cmd,
-                    status: "ERROR".into(),
-                    exit_code: None,
-                    duration_ms: dur,
-                });
+                findings.push(falsify_finding(
+                    "FALSIFY_EXEC_ERROR",
+                    "error",
+                    &target.file,
+                    format!("Mutant '{}' failed to execute `{cmd}`: {m}", target.id),
+                    "Verify command executable is available on PATH.",
+                ));
+                results.push(mutant_result(target, cmd, "ERROR", None, dur));
             }
         }
     }
@@ -504,8 +543,16 @@ pub fn run_falsify(
     } else {
         ((killed as u64 * 100) / (total as u64)) as u32
     };
+    let rate_met = total > 0 && (killed as u128 * 100) >= (min_kill_rate_pct as u128 * total as u128);
+    if !rate_met {
+        for f in &mut findings {
+            if f.rule == "FALSIFY_MUTANT_SURVIVED" {
+                f.severity = "error".into();
+            }
+        }
+    }
     let has_errors = findings.iter().any(|f| f.severity == "error");
-    let exit_code = if has_errors || kill_rate_pct < min_kill_rate_pct {
+    let exit_code = if has_errors || !rate_met {
         EXIT_STATIC
     } else {
         EXIT_PASS

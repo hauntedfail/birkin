@@ -409,15 +409,16 @@ pub fn verify_lean_project_with_cache(
     }
 
     let t0 = Instant::now();
+    let effective_mem = crate::proof_models::effective_lean_memory_mb(spec.proofs.memory_limit_mb);
     let allow_cache = use_cache
         && crate::prove_cache::cache_enabled(false)
-        && crate::proof_models::effective_lean_memory_mb(spec.proofs.memory_limit_mb).is_none_or(|mb| mb >= 64);
-    let lean_ver = allow_cache.then(crate::prove_cache::detect_lean_version).flatten();
+        && effective_mem.is_none_or(|mb| mb >= 64);
+    let lean_ver = allow_cache.then(|| crate::prove_cache::detect_lean_version_in(&dir)).flatten();
     let cache_key = lean_ver.as_deref().and_then(|ver| {
         crate::prove_cache::hash_lean_project_inputs(
             &dir, &lp.modules, &lp.theorems,
             spec.proofs.require_zero_sorry, spec.proofs.require_standard_axioms_only,
-            spec.proofs.memory_limit_mb, ver,
+            effective_mem.unwrap_or(0), ver,
         )
     });
     if let Some(hit) = cache_key.as_deref().and_then(crate::prove_cache::lookup_proof_cache) {
@@ -501,9 +502,9 @@ pub fn verify_lean_project_with_cache(
             script.push_str(&format!("#print axioms {thm}\n"));
         }
         let mut audit_args: Vec<String> = vec!["env".into(), "lean".into()];
-        audit_args.extend(crate::proof_models::lean_memory_args(
-            spec.proofs.memory_limit_mb,
-        ));
+        if let Some(mb) = effective_mem {
+            audit_args.extend(["-M".into(), mb.to_string()]);
+        }
         audit_args.push("--stdin".into());
         let audit_arg_refs: Vec<&str> = audit_args.iter().map(String::as_str).collect();
         match run_lean_process(
