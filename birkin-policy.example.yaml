@@ -94,3 +94,14 @@ ui_philosophy:
     - "gallery"
     - "media"
   min_visual_media_px: 64
+
+live_cadence:
+  # Enforce incremental streaming, interim commentary, and bounded heartbeat intervals across all hosts.
+  enforce_live_cadence: true
+  require_streaming_enabled: true
+  require_display_streaming: true
+  require_interim_assistant_messages: true
+  require_show_commentary: true
+  require_tool_progress_enabled: true
+  require_long_running_notifications: true
+  max_gateway_notify_interval_seconds: 180

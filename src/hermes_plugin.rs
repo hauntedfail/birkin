@@ -1,0 +1,418 @@
+//! Hermes Agent native plugin renderer and installer for Birkin.
+//!
+//! Installs `~/.hermes/plugins/birkin/{plugin.yaml,__init__.py}` with:
+//! - Best-effort (fail-open on timeout or missing binary) `pre_tool_call` and `pre_verify` hooks,
+//!   plus post-edit remediation feedback via `transform_tool_result`.
+//! - Global `birkin.live-cadence` system prompt section enforcing immediate partial answers,
+//!   milestone progress updates, and anticipatory multi-step execution across every interactive host.
+//! - Lightweight silent-streak nudge tracking via `on_interim_message` + `transform_tool_result`
+//!   so long silent tool chains are gently prompted to report progress before the final bulk reply.
+
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub fn render_hermes_plugin_yaml() -> String {
+    concat!(
+        "name: birkin\nversion: \"",
+        env!("CARGO_PKG_VERSION"),
+        "\"\ndescription: \"Real-time Birkin pre-tool guards, post-edit feedback, pre-verify completion gates, and fleet-wide live-cadence progress defaults.\"\nauthor: hauntedfail\nkind: standalone\nprovides_hooks:\n  - pre_tool_call\n  - transform_tool_result\n  - pre_verify\n  - on_interim_message\n  - on_session_end\n"
+    )
+    .to_string()
+}
+
+pub fn render_hermes_plugin_init_py(birkin_bin: &str) -> String {
+    let bin_escaped = birkin_bin.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        r#""""Hermes Agent native plugin delegating guards, feedback, verification, and live-cadence defaults to Birkin."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+from collections import OrderedDict
+from pathlib import Path
+from typing import Any, Mapping
+
+_BIRKIN_BIN = "{bin_escaped}"
+_EDIT_TOOLS = frozenset({{"write_file", "patch"}})
+_GUARDED_TOOLS = frozenset({{"terminal", "bash", "run_command", "write_file", "patch"}})
+_SPEC_NAMES = (".birkin/config.yaml", ".birkin/config.yml", "birkin.yaml")
+_NON_INTERACTIVE_PLATFORMS = frozenset({{"cron", "webhook", "subagent", "kanban"}})
+
+# Silent-streak cadence thresholds (distinct API tool rounds + elapsed wall seconds).
+_CADENCE_MIN_ROUNDS = 4
+_CADENCE_MIN_ELAPSED_SEC = 25.0
+_CADENCE_COOLDOWN_ROUNDS = 4
+_CADENCE_COOLDOWN_SEC = 35.0
+_MAX_TRACKED_SESSIONS = 256
+
+_CADENCE_LOCK = threading.Lock()
+_CADENCE_STATE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+_LIVE_CADENCE_PROMPT = (
+    "Default interactive execution standard (all environments, all models):\n"
+    "1. Immediate value first: whenever part of a request can be answered right away, or when "
+    "starting a multi-step investigation/implementation, give a crisp 1-2 sentence immediate "
+    "answer or plan framing alongside your first tool batch instead of going silent.\n"
+    "2. Milestone progress updates (overrides silent-execution defaults): during long or "
+    "multi-step tasks, emit concise 1-3 sentence interim updates alongside tool calls at clean "
+    "milestones (hypothesis confirmed, root cause identified, phase transition, partial result "
+    "ready, or blocker/pivot discovered). Report confirmed facts and the immediate next step — "
+    "never spam noisy per-tool narration ('reading file X'), and never hold everything silently "
+    "until a single bulk dump at the very end.\n"
+    "3. Anticipatory, proactive execution: batch independent read/search/check calls in parallel; "
+    "proactively verify adjacent files, sibling environments, and edge cases; surface genuine "
+    "blockers or needed decisions the moment they appear.\n"
+    "4. Clean final handoff: close with a self-contained, decision-ready summary (conclusion "
+    "first, exact artifacts/commands/verification results, remaining next steps) without "
+    "repeating raw tool logs. Preserve your active conversational persona/voice in user-facing "
+    "interim and final replies while keeping code and technical artifacts neutral."
+)
+
+
+def _resolve_bin() -> str | None:
+    if _BIRKIN_BIN and Path(_BIRKIN_BIN).is_absolute() and Path(_BIRKIN_BIN).is_file():
+        return _BIRKIN_BIN
+    return shutil.which(_BIRKIN_BIN if _BIRKIN_BIN and not Path(_BIRKIN_BIN).is_absolute() else "birkin")
+
+
+def _parse_args(args: Any) -> dict[str, Any] | None:
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return None
+    return args if isinstance(args, dict) else None
+
+
+def _extract_path(args: Any) -> Path | None:
+    parsed = _parse_args(args)
+    if not parsed:
+        return None
+    raw = parsed.get("path") or parsed.get("file_path")
+    if isinstance(raw, str) and raw.strip():
+        return Path(raw.strip())
+    return None
+
+
+def _find_birkin_repo_root(path: Path) -> Path | None:
+    cur = path if path.is_dir() else path.parent
+    for _ in range(16):
+        if any((cur / rel).is_file() for rel in _SPEC_NAMES):
+            return cur
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
+def _is_interactive_session(session_id: str, platform: str = "") -> bool:
+    if os.environ.get("HERMES_KANBAN_TASK"):
+        return False
+    plat = (platform or "").strip().lower()
+    if plat in _NON_INTERACTIVE_PLATFORMS:
+        return False
+    sid = (session_id or "").strip().lower()
+    if sid.startswith("cron_") or sid.startswith("subagent") or sid.startswith("kanban_"):
+        return False
+    return True
+
+
+def render_live_cadence_prompt(session_info: Mapping[str, Any]) -> str:
+    """Inject fleet-wide live communication rules into interactive Hermes sessions."""
+    platform = str(session_info.get("platform") or "")
+    session_id = str(session_info.get("session_id") or "")
+    if not _is_interactive_session(session_id, platform):
+        return ""
+    return _LIVE_CADENCE_PROMPT
+
+
+def _cadence_key(session_id: str, turn_id: str) -> str:
+    return f"{{session_id}}::{{turn_id}}" if turn_id else session_id
+
+
+def _touch_cadence_state(key: str, now: float) -> dict[str, Any]:
+    state = _CADENCE_STATE.get(key)
+    if state is None:
+        state = {{
+            "seen_req_ids": set(),
+            "silent_rounds": 0,
+            "last_signal_ts": now,
+            "last_nudge_ts": 0.0,
+            "last_nudge_rounds": 0,
+        }}
+        _CADENCE_STATE[key] = state
+        while len(_CADENCE_STATE) > _MAX_TRACKED_SESSIONS:
+            _CADENCE_STATE.popitem(last=False)
+    else:
+        _CADENCE_STATE.move_to_end(key)
+    return state
+
+
+def _record_tool_round_and_maybe_nudge(
+    session_id: str,
+    turn_id: str,
+    api_request_id: str,
+    *,
+    can_attach: bool = True,
+) -> str | None:
+    if os.environ.get("BIRKIN_DISABLE_CADENCE_NUDGE") == "1":
+        return None
+    if not session_id or not _is_interactive_session(session_id):
+        return None
+    now = time.monotonic()
+    key = _cadence_key(session_id, turn_id)
+    with _CADENCE_LOCK:
+        state = _touch_cadence_state(key, now)
+        req_token = api_request_id.strip() if isinstance(api_request_id, str) and api_request_id.strip() else "__anon__"
+        if req_token not in state["seen_req_ids"]:
+            state["seen_req_ids"].add(req_token)
+            state["silent_rounds"] += 1
+        rounds = int(state["silent_rounds"])
+        elapsed = now - float(state["last_signal_ts"])
+        since_nudge_sec = now - float(state["last_nudge_ts"]) if state["last_nudge_ts"] else elapsed
+        since_nudge_rounds = rounds - int(state["last_nudge_rounds"])
+        should_nudge = (
+            can_attach
+            and rounds >= _CADENCE_MIN_ROUNDS
+            and elapsed >= _CADENCE_MIN_ELAPSED_SEC
+            and (
+                state["last_nudge_ts"] == 0.0
+                or (since_nudge_rounds >= _CADENCE_COOLDOWN_ROUNDS and since_nudge_sec >= _CADENCE_COOLDOWN_SEC)
+            )
+        )
+        if not should_nudge:
+            return None
+        state["last_nudge_ts"] = now
+        state["last_nudge_rounds"] = rounds
+        return (
+            f"[birkin live-cadence] You have executed {{rounds}} silent tool rounds ({{int(elapsed)}}s) "
+            "without a user-visible checkpoint. On your next step, emit a crisp 1-2 sentence interim "
+            "progress update alongside your next tool call summarizing what is confirmed so far and "
+            "what you are doing next."
+        )
+
+
+def on_interim_message(session_id: str = "", turn_id: str = "", **kwargs: Any) -> None:
+    """Reset the silent-streak counter whenever the model emits a user-visible interim message."""
+    if not session_id:
+        return
+    now = time.monotonic()
+    with _CADENCE_LOCK:
+        if turn_id:
+            keys = [_cadence_key(session_id, turn_id)]
+        else:
+            keys = [
+                k for k in _CADENCE_STATE if k == session_id or k.startswith(f"{{session_id}}::")
+            ] or [session_id]
+        for k in keys:
+            state = _touch_cadence_state(k, now)
+            state["seen_req_ids"].clear()
+            state["silent_rounds"] = 0
+            state["last_signal_ts"] = now
+            state["last_nudge_ts"] = 0.0
+            state["last_nudge_rounds"] = 0
+
+
+def on_session_end(session_id: str = "", **kwargs: Any) -> None:
+    """Evict per-session cadence tracking entries when a session closes."""
+    if not session_id:
+        return
+    with _CADENCE_LOCK:
+        stale = [k for k in _CADENCE_STATE if k == session_id or k.startswith(f"{{session_id}}::")]
+        for k in stale:
+            _CADENCE_STATE.pop(k, None)
+
+
+def _inject_feedback(raw_result: Any, field: str, message: str) -> str | None:
+    if not isinstance(raw_result, str) or not message:
+        return None
+    try:
+        parsed = json.loads(raw_result)
+        if isinstance(parsed, dict):
+            parsed[field] = message
+            return json.dumps(parsed, ensure_ascii=False)
+    except ValueError:
+        pass
+    return raw_result + "\n\n" + message
+
+
+def on_pre_tool_call(tool_name: str = "", args: Any = None, **kwargs: Any) -> dict[str, str] | None:
+    """Block unsafe auth-prompt retries, deploy hygiene violations, gate weakening, and host leaks."""
+    if tool_name not in _GUARDED_TOOLS:
+        return None
+    parsed = _parse_args(args)
+    if not parsed:
+        return None
+    birkin_bin = _resolve_bin()
+    if not birkin_bin:
+        return None
+    session_id = str(kwargs.get("session_id") or "")
+    state_dir = str(Path(os.environ.get("TMPDIR") or Path.home() / ".hermes/cache/scratch"))
+    try:
+        cmd = [birkin_bin, "hook", "pre-tool", "--tool", tool_name, "--json-stdin", "--state-dir", state_dir]
+        if session_id:
+            cmd.extend(["--session-id", session_id])
+        proc = subprocess.run(
+            cmd, input=json.dumps(parsed, ensure_ascii=False), capture_output=True, text=True, timeout=5, check=False
+        )
+        if proc.returncode == 0:
+            return None
+        out = (proc.stdout or proc.stderr or "").strip()
+        if out.startswith("{{"):
+            data = json.loads(out)
+            if isinstance(data, dict) and data.get("action") == "block" and data.get("message"):
+                return {{"action": "block", "message": str(data["message"])}}
+        if out:
+            return {{"action": "block", "message": out}}
+    except Exception:
+        return None
+    return None
+
+
+def transform_tool_result(tool_name: str = "", args: Any = None, **kwargs: Any) -> str | None:
+    """Append post-edit Birkin feedback and bounded silent-streak progress nudges."""
+    current = kwargs.get("result")
+    modified = False
+
+    if tool_name in _EDIT_TOOLS:
+        target = _extract_path(args)
+        birkin_bin = _resolve_bin() if target is not None and target.is_file() else None
+        if target is not None and birkin_bin:
+            try:
+                proc = subprocess.run(
+                    [birkin_bin, "hook", "post-edit", "--surface", "hermes-plugin", "--files", str(target)],
+                    capture_output=True, text=True, timeout=8, check=False,
+                )
+                feedback = (proc.stderr or proc.stdout or "").strip()
+                if feedback:
+                    updated = _inject_feedback(current, "birkin_feedback", feedback)
+                    if updated is not None:
+                        current = updated
+                        modified = True
+            except Exception:
+                pass
+
+    nudge = _record_tool_round_and_maybe_nudge(
+        str(kwargs.get("session_id") or ""),
+        str(kwargs.get("turn_id") or ""),
+        str(kwargs.get("api_request_id") or ""),
+        can_attach=isinstance(current, str),
+    )
+    if nudge:
+        updated = _inject_feedback(current, "birkin_cadence_nudge", nudge)
+        if updated is not None:
+            current = updated
+            modified = True
+
+    return current if modified and isinstance(current, str) else None
+
+
+def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, final_response: str | None = None, **kwargs: Any) -> dict[str, str] | None:
+    """Require passing revision-pinned Birkin receipts and self-contained handoffs after edits."""
+    if attempt >= 2:
+        return None
+    birkin_bin = _resolve_bin()
+    if not birkin_bin:
+        return None
+    draft = final_response if isinstance(final_response, str) else str(kwargs.get("final_response") or "")
+    roots: list[Path] = []
+    seen: set[str] = set()
+    for raw in changed_paths or []:
+        root = _find_birkin_repo_root(Path(raw).expanduser())
+        if root is not None and str(root.resolve()) not in seen:
+            seen.add(str(root.resolve()))
+            roots.append(root)
+    failures: list[str] = []
+    if not roots:
+        cwd_root = _find_birkin_repo_root(Path.cwd())
+        if cwd_root is not None:
+            try:
+                gs = subprocess.run(["git", "-C", str(cwd_root), "status", "--porcelain"], capture_output=True, text=True, timeout=3, check=False)
+                if gs.returncode != 0:
+                    failures.append(f"{{cwd_root.name}}: git status failed (exit {{gs.returncode}}); cannot confirm clean tree.")
+                elif gs.stdout.strip():
+                    roots.append(cwd_root)
+            except Exception as exc:
+                failures.append(f"{{cwd_root.name}}: git status inspection failed ({{exc}}); cannot confirm clean tree.")
+    if not roots and not changed_paths and not failures:
+        return None
+    for root in roots:
+        try:
+            cmd = [birkin_bin, "hook", "pre-complete", str(root), "--require", "check,verify", "--auto-proofs", "--attempt", str(attempt)]
+            if draft.strip():
+                cmd.append("--response-stdin")
+            proc = subprocess.run(cmd, input=draft if draft.strip() else None, capture_output=True, text=True, timeout=25, check=False)
+            if proc.returncode != 0:
+                msg = (proc.stderr or proc.stdout or "Missing Birkin verification receipts.").strip()
+                failures.append(f"{{root.name}}: {{msg}}")
+        except subprocess.TimeoutExpired:
+            failures.append(f"{{root.name}}: birkin hook pre-complete timed out after 25s (receipt/delivery verification incomplete).")
+        except Exception as exc:
+            failures.append(f"{{root.name}}: Birkin pre-complete hook failed ({{exc}})")
+    if not roots and not failures and draft.strip():
+        try:
+            proc = subprocess.run([birkin_bin, "hook", "pre-complete", "--response-only", "--attempt", str(attempt), "--response-stdin"], input=draft, capture_output=True, text=True, timeout=10, check=False)
+            if proc.returncode != 0:
+                failures.append((proc.stderr or proc.stdout or "Incomplete fragment-only handoff.").strip())
+        except Exception:
+            pass
+    if failures:
+        joined = "\n".join(f"- {{line}}" for line in failures)
+        return {{
+            "action": "continue",
+            "message": (
+                "[birkin pre-verify] Complete verification before reporting done:\n" + joined
+                + "\nRun `birkin check --run-verify`, `birkin prove` (if proofs declared), and `birkin receipt verify`."
+                + "\nMANDATORY SELF-CONTAINED HANDOFF (F10): The user NEVER saw your pre-bounce draft. "
+                + "Rewrite your final reply from scratch so it is completely self-contained (root cause/objective, "
+                + "changed files/commits, verification commands with observed results, and next steps); "
+                + "never send a continuation fragment such as 'standalone verification also passed'."
+            ),
+        }}
+    return None
+
+
+def register(ctx: Any) -> None:
+    ctx.register_hook("pre_tool_call", on_pre_tool_call)
+    ctx.register_hook("transform_tool_result", transform_tool_result)
+    ctx.register_hook("pre_verify", on_pre_verify)
+    ctx.register_hook("on_interim_message", on_interim_message)
+    ctx.register_hook("on_session_end", on_session_end)
+    if hasattr(ctx, "register_system_prompt_section"):
+        ctx.register_system_prompt_section(
+            "birkin.live-cadence",
+            render_live_cadence_prompt,
+            position="after_memory",
+        )
+"#
+    )
+}
+
+pub fn install_hermes_plugin(plugins_dir: &Path, birkin_bin: Option<&Path>) -> Result<Value, String> {
+    let resolved_bin = match birkin_bin {
+        Some(p) => p.to_path_buf(),
+        None => std::env::current_exe().unwrap_or_else(|_| PathBuf::from("birkin")),
+    };
+    let plugin_dir = plugins_dir.join("birkin");
+    fs::create_dir_all(&plugin_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", plugin_dir.display()))?;
+    fs::write(plugin_dir.join("plugin.yaml"), render_hermes_plugin_yaml())
+        .map_err(|e| format!("Failed writing plugin.yaml: {e}"))?;
+    fs::write(
+        plugin_dir.join("__init__.py"),
+        render_hermes_plugin_init_py(&resolved_bin.to_string_lossy()),
+    )
+    .map_err(|e| format!("Failed writing __init__.py: {e}"))?;
+    Ok(json!({
+        "target": "hermes",
+        "path": plugin_dir.to_string_lossy(),
+        "birkin_bin": resolved_bin.to_string_lossy(),
+        "status": "installed",
+    }))
+}

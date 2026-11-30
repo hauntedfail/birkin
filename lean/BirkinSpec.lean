@@ -14,3 +14,4 @@ import BirkinSpec.TypographyContract
 import BirkinSpec.Json
 import BirkinSpec.Diagnostics
 import BirkinSpec.UiPhilosophy
+import BirkinSpec.CadenceContract

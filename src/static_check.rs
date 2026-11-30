@@ -545,6 +545,12 @@ pub fn verify_static(
         &policy.runtime_guards,
     ));
 
+    // Layer 1F: Fleet-wide live-cadence responsiveness invariants
+    findings.extend(crate::cadence_contract::check_live_cadence(
+        cfg,
+        &policy.live_cadence,
+    ));
+
     let exit_code = if findings.iter().any(|f| f.severity == "error") {
         EXIT_STATIC
     } else {
