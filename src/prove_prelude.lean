@@ -417,6 +417,8 @@ structure UiRenderedBudget where
   maxCircleIndicators : Nat
   maxClippedTitles : Nat
   maxMobileOverflowPx : Nat
+  maxLoadMoreButtons : Nat
+  maxDialogMisaligned : Nat
   minRowHeightPx : Nat
   minBodyLineHeightX100 : Nat
   minFixtureItems : Nat
@@ -435,6 +437,8 @@ structure UiRenderedRouteFact where
   circleIndicatorCount : Nat
   clippedTitlesCount : Nat
   mobileOverflowPx : Nat
+  loadMoreButtonCount : Nat
+  dialogMisalignedCount : Nat
   minRowHeightPx : Nat
   minBodyLineHeightX100 : Nat
   brokenImageCount : Nat
@@ -518,6 +522,8 @@ def uiRenderedRouteValid (b : UiRenderedBudget) (r : UiRenderedRouteFact) : Bool
   decide (r.circleIndicatorCount ≤ b.maxCircleIndicators) &&
   decide (r.clippedTitlesCount ≤ b.maxClippedTitles) &&
   decide (r.mobileOverflowPx ≤ b.maxMobileOverflowPx) &&
+  decide (r.loadMoreButtonCount ≤ b.maxLoadMoreButtons) &&
+  decide (r.dialogMisalignedCount ≤ b.maxDialogMisaligned) &&
   decide (r.minRowHeightPx ≥ b.minRowHeightPx) &&
   decide (r.minBodyLineHeightX100 ≥ b.minBodyLineHeightX100)
 
