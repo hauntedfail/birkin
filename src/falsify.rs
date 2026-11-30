@@ -46,7 +46,7 @@ pub struct FalsifyOutcome {
 }
 
 fn copy_workspace_isolated(src_root: &Path, dst_root: &Path) -> Result<(), String> {
-    fn walk(repo_root: &Path, src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
+    fn walk(_repo_root: &Path, src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
         if depth > MAX_COPY_DEPTH {
             return Err(format!(
                 "Workspace directory nesting exceeds limit ({MAX_COPY_DEPTH}) at {}",
@@ -77,7 +77,7 @@ fn copy_workspace_isolated(src_root: &Path, dst_root: &Path) -> Result<(), Strin
                         .map_err(|e| format!("Failed read_link {}: {e}", src_path.display()))?;
                     if !link_target.is_absolute() {
                         if let Ok(canon) = fs::canonicalize(&src_path) {
-                            if canon.starts_with(repo_root) {
+                            if canon.starts_with(_repo_root) {
                                 let _ = std::os::unix::fs::symlink(link_target, &dst_path);
                             }
                         }
@@ -86,7 +86,7 @@ fn copy_workspace_isolated(src_root: &Path, dst_root: &Path) -> Result<(), Strin
                 continue;
             }
             if ft.is_dir() {
-                walk(repo_root, &src_path, &dst_path, depth + 1)?;
+                walk(_repo_root, &src_path, &dst_path, depth + 1)?;
             } else if ft.is_file() {
                 fs::copy(&src_path, &dst_path)
                     .map_err(|e| format!("Failed copying {}: {e}", src_path.display()))?;
