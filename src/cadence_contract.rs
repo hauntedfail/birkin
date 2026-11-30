@@ -3,10 +3,17 @@
 //! Enforces consistent streaming, interim progress commentary, tool progress,
 //! and bounded long-running notification intervals across every Hermes host.
 
-use crate::config_utils::as_number;
 use crate::models::{Finding, LiveCadencePolicy};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+
+fn parse_number(val: Option<&Value>) -> Option<f64> {
+    match val? {
+        Value::Number(n) => n.as_f64().filter(|v| v.is_finite()),
+        Value::String(s) => s.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
+        _ => None,
+    }
+}
 
 fn cadence_finding(
     rule: &str,
@@ -100,7 +107,10 @@ pub fn check_live_cadence(cfg: &Map<String, Value>, policy: &LiveCadencePolicy) 
             .and_then(|d| d.get("tool_progress"))
             .and_then(Value::as_str)
             .map(|s| s.trim().to_ascii_lowercase());
-        let ok = matches!(tool_progress.as_deref(), Some("all") | Some("new") | Some("compact"));
+        let ok = matches!(
+            tool_progress.as_deref(),
+            Some("all") | Some("new") | Some("compact")
+        );
         if !ok {
             let mut details = BTreeMap::new();
             details.insert(
@@ -149,27 +159,36 @@ pub fn check_live_cadence(cfg: &Map<String, Value>, policy: &LiveCadencePolicy) 
         }
     }
 
-    if policy.max_gateway_notify_interval_seconds > 0 {
-        let interval = as_number(agent.and_then(|a| a.get("gateway_notify_interval")));
+    if policy.max_gateway_notify_interval_seconds == 0 {
+        let mut details = BTreeMap::new();
+        details.insert("max_seconds".into(), json!(0));
+        findings.push(cadence_finding(
+            "POLICY_GATEWAY_NOTIFY_MAX_INVALID",
+            "`live_cadence.max_gateway_notify_interval_seconds` must be positive when enforce_live_cadence=true (got 0).".into(),
+            "Set `live_cadence.max_gateway_notify_interval_seconds` to a positive value (e.g. 180) in birkin-policy.yaml.".into(),
+            details,
+        ));
+    } else {
+        let max_secs = policy.max_gateway_notify_interval_seconds;
+        let interval = parse_number(agent.and_then(|a| a.get("gateway_notify_interval")));
         match interval {
-            Some(v) if v > 0.0 && v <= policy.max_gateway_notify_interval_seconds as f64 => {}
+            Some(v) if v > 0.0 && v <= max_secs as f64 => {}
             other => {
+                let recommended = max_secs.clamp(1, 90);
                 let mut details = BTreeMap::new();
                 details.insert(
                     "configured".into(),
                     other.map(|v| json!(v)).unwrap_or(Value::Null),
                 );
-                details.insert(
-                    "max_seconds".into(),
-                    json!(policy.max_gateway_notify_interval_seconds),
-                );
+                details.insert("max_seconds".into(), json!(max_secs));
                 findings.push(cadence_finding(
                     "POLICY_GATEWAY_NOTIFY_INTERVAL_OUT_OF_BOUNDS",
                     format!(
-                        "`agent.gateway_notify_interval` must be within 1..={} seconds (got {:?}).",
-                        policy.max_gateway_notify_interval_seconds, other
+                        "`agent.gateway_notify_interval` must be within 1..={max_secs} seconds (got {other:?})."
                     ),
-                    "Run `hermes config set agent.gateway_notify_interval 90`.".into(),
+                    format!(
+                        "Run `hermes config set agent.gateway_notify_interval {recommended}` (allowed: 1..={max_secs}s)."
+                    ),
                     details,
                 ));
             }

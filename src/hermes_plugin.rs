@@ -1,7 +1,8 @@
 //! Hermes Agent native plugin renderer and installer for Birkin.
 //!
 //! Installs `~/.hermes/plugins/birkin/{plugin.yaml,__init__.py}` with:
-//! - Fail-closed `pre_tool_call`, `transform_tool_result`, and `pre_verify` gates.
+//! - Best-effort (fail-open on timeout or missing binary) `pre_tool_call` and `pre_verify` hooks,
+//!   plus post-edit remediation feedback via `transform_tool_result`.
 //! - Global `birkin.live-cadence` system prompt section enforcing immediate partial answers,
 //!   milestone progress updates, and anticipatory multi-step execution across every interactive host.
 //! - Lightweight silent-streak nudge tracking via `on_interim_message` + `transform_tool_result`
@@ -23,7 +24,7 @@ pub fn render_hermes_plugin_yaml() -> String {
 pub fn render_hermes_plugin_init_py(birkin_bin: &str) -> String {
     let bin_escaped = birkin_bin.replace('\\', "\\\\").replace('"', "\\\"");
     format!(
-        r#""""Hermes Agent native plugin delegating guards, verification, and live-cadence defaults to Birkin."""
+        r#""""Hermes Agent native plugin delegating guards, feedback, verification, and live-cadence defaults to Birkin."""
 
 from __future__ import annotations
 
@@ -123,7 +124,7 @@ def _is_interactive_session(session_id: str, platform: str = "") -> bool:
 
 
 def render_live_cadence_prompt(session_info: Mapping[str, Any]) -> str:
-    """Inject fleet-wide Muse-level live communication rules into interactive Hermes sessions."""
+    """Inject fleet-wide live communication rules into interactive Hermes sessions."""
     platform = str(session_info.get("platform") or "")
     session_id = str(session_info.get("session_id") or "")
     if not _is_interactive_session(session_id, platform):
@@ -153,7 +154,13 @@ def _touch_cadence_state(key: str, now: float) -> dict[str, Any]:
     return state
 
 
-def _record_tool_round_and_maybe_nudge(session_id: str, turn_id: str, api_request_id: str) -> str | None:
+def _record_tool_round_and_maybe_nudge(
+    session_id: str,
+    turn_id: str,
+    api_request_id: str,
+    *,
+    can_attach: bool = True,
+) -> str | None:
     if os.environ.get("BIRKIN_DISABLE_CADENCE_NUDGE") == "1":
         return None
     if not session_id or not _is_interactive_session(session_id):
@@ -162,7 +169,7 @@ def _record_tool_round_and_maybe_nudge(session_id: str, turn_id: str, api_reques
     key = _cadence_key(session_id, turn_id)
     with _CADENCE_LOCK:
         state = _touch_cadence_state(key, now)
-        req_token = api_request_id or f"anon-{{len(state['seen_req_ids']) + 1}}"
+        req_token = api_request_id.strip() if isinstance(api_request_id, str) and api_request_id.strip() else "__anon__"
         if req_token not in state["seen_req_ids"]:
             state["seen_req_ids"].add(req_token)
             state["silent_rounds"] += 1
@@ -171,7 +178,8 @@ def _record_tool_round_and_maybe_nudge(session_id: str, turn_id: str, api_reques
         since_nudge_sec = now - float(state["last_nudge_ts"]) if state["last_nudge_ts"] else elapsed
         since_nudge_rounds = rounds - int(state["last_nudge_rounds"])
         should_nudge = (
-            rounds >= _CADENCE_MIN_ROUNDS
+            can_attach
+            and rounds >= _CADENCE_MIN_ROUNDS
             and elapsed >= _CADENCE_MIN_ELAPSED_SEC
             and (
                 state["last_nudge_ts"] == 0.0
@@ -195,13 +203,13 @@ def on_interim_message(session_id: str = "", turn_id: str = "", **kwargs: Any) -
     if not session_id:
         return
     now = time.monotonic()
-    exact = _cadence_key(session_id, turn_id)
     with _CADENCE_LOCK:
-        keys = [exact] if exact in _CADENCE_STATE else [
-            k for k in _CADENCE_STATE if k == session_id or k.startswith(f"{{session_id}}::")
-        ]
-        if not keys:
-            keys = [exact]
+        if turn_id:
+            keys = [_cadence_key(session_id, turn_id)]
+        else:
+            keys = [
+                k for k in _CADENCE_STATE if k == session_id or k.startswith(f"{{session_id}}::")
+            ] or [session_id]
         for k in keys:
             state = _touch_cadence_state(k, now)
             state["seen_req_ids"].clear()
@@ -294,6 +302,7 @@ def transform_tool_result(tool_name: str = "", args: Any = None, **kwargs: Any) 
         str(kwargs.get("session_id") or ""),
         str(kwargs.get("turn_id") or ""),
         str(kwargs.get("api_request_id") or ""),
+        can_attach=isinstance(current, str),
     )
     if nudge:
         updated = _inject_feedback(current, "birkin_cadence_nudge", nudge)

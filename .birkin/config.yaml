@@ -51,6 +51,7 @@ architecture:
         - "src/cadence_contract.rs"
         - "src/config_utils.rs"
         - "src/gate_audit.rs"
+        - "src/hermes_plugin.rs"
         - "src/imports_parser.rs"
         - "src/lean_kernel.rs"
         - "src/ledger.rs"
@@ -100,7 +101,6 @@ architecture:
       paths:
         - "src/client_sync.rs"
         - "src/gc.rs"
-        - "src/hermes_plugin.rs"
         - "src/steer.rs"
         - "src/hooks.rs"
         - "src/report.rs"
