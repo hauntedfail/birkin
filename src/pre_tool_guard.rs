@@ -14,6 +14,7 @@ use crate::gate_audit::{
 };
 use crate::models::RuntimeGuardsPolicy;
 use crate::project_models::find_repo_root;
+use crate::script_guard::{check_script_file_hygiene, check_terminal_script_hygiene};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -375,6 +376,10 @@ fn check_terminal_command(
         }
     }
 
+    if let Some(violation) = check_terminal_script_hygiene(cmd) {
+        return PreToolDecision::block(violation.rule, violation.message);
+    }
+
     PreToolDecision::allow()
 }
 
@@ -520,6 +525,14 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
                 );
             }
         }
+    }
+
+    // 5. Script & Windows PowerShell hygiene (ASCII-only .ps1, no debug dry-run gates,
+    //    bounded capabilities, guarded protected registry keys, no crammed one-liners)
+    let resulting_for_script =
+        effective_spec_content(&path, args, content).unwrap_or_else(|_| content.to_string());
+    if let Some(violation) = check_script_file_hygiene(&path, &resulting_for_script) {
+        return PreToolDecision::block(violation.rule, violation.message);
     }
 
     PreToolDecision::allow()

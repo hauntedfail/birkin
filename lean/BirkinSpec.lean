@@ -15,3 +15,4 @@ import BirkinSpec.Json
 import BirkinSpec.Diagnostics
 import BirkinSpec.UiPhilosophy
 import BirkinSpec.CadenceContract
+import BirkinSpec.ScriptGuardContract
