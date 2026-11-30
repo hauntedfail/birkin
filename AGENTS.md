@@ -18,10 +18,10 @@ Imports may only point downward; `birkin check` enforces this mechanically, `bir
 
 1. **core**: `constants.rs`, `glob.rs` (no internal imports)
 2. **models**: `models.rs`, `project_models.rs`, `proof_models.rs`, `workflow_models.rs` -> `core`
-3. **utils**: `config_utils.rs`, `gate_audit.rs`, `surface_audit.rs`, `imports_parser.rs`, `rust_ast_imports.rs`, `lean_kernel.rs`, `ledger.rs` -> `core`, `models`
-4. **engines**: `static_check.rs`, `live.rs`, `model_sync.rs`, `drift.rs`, `guides.rs`, `lean_certify.rs`, `ops_contract.rs`, `project_init.rs`, `prove.rs`, `prove_audit.rs`, `prove_lean.rs`, `sensors.rs`, `semantic.rs`, `verify.rs`, `plan_contract.rs`, `scope_contract.rs`, `authority_contract.rs`, `stage_contract.rs`, `review_closure.rs` -> `core`, `models`, `utils`
+3. **utils**: `config_utils.rs`, `gate_audit.rs`, `surface_audit.rs`, `imports_parser.rs`, `rust_ast_imports.rs`, `lean_kernel.rs`, `ledger.rs`, `prove_cache.rs` -> `core`, `models`
+4. **engines**: `static_check.rs`, `live.rs`, `model_sync.rs`, `drift.rs`, `falsify.rs`, `guides.rs`, `lean_certify.rs`, `ops_contract.rs`, `project_init.rs`, `prove.rs`, `prove_audit.rs`, `prove_lean.rs`, `sensors.rs`, `semantic.rs`, `verify.rs`, `plan_contract.rs`, `scope_contract.rs`, `authority_contract.rs`, `stage_contract.rs`, `review_closure.rs` -> `core`, `models`, `utils`
 5. **orchestration**: `client_sync.rs`, `gc.rs`, `steer.rs`, `hooks.rs`, `report.rs` -> `core`, `models`, `utils`, `engines`
-6. **cli**: `cli.rs`, `project_cli.rs`, `ops_cli.rs`, `workflow_cli.rs`, `workflow_ops_cli.rs`, `workflow_stage_cli.rs`, `lib.rs`, `main.rs` -> lower layers
+6. **cli**: `cli.rs`, `falsify_cli.rs`, `project_cli.rs`, `ops_cli.rs`, `workflow_cli.rs`, `workflow_ops_cli.rs`, `workflow_stage_cli.rs`, `lib.rs`, `main.rs` -> lower layers
 
 ## Formal Kernel (`lean/BirkinSpec/`)
 

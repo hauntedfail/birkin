@@ -178,6 +178,8 @@ fn spec_has_declared_proofs(spec: &ProjectSpec) -> bool {
         || !spec.proofs.state_machines.is_empty()
         || !spec.proofs.policies.is_empty()
         || !spec.proofs.lean_projects.is_empty()
+        || spec.proofs.ui_uniformity.is_some()
+        || spec.proofs.data_relations.is_some()
 }
 
 pub fn handle_hook_pre_tool(

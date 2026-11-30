@@ -64,11 +64,25 @@ pub fn run_lean_process(
     stdin_payload: Option<&str>,
     timeout_secs: u64,
 ) -> ProcResult {
+    run_lean_process_with_env(program, args, cwd, stdin_payload, timeout_secs, &[])
+}
+
+pub fn run_lean_process_with_env(
+    program: &str,
+    args: &[&str],
+    cwd: &Path,
+    stdin_payload: Option<&str>,
+    timeout_secs: u64,
+    extra_env: &[(&str, &str)],
+) -> ProcResult {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(cwd)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
     if stdin_payload.is_some() {
         cmd.stdin(Stdio::piped());
     } else {
@@ -358,6 +372,17 @@ pub fn verify_lean_project(
     axioms_out: &mut BTreeMap<String, Vec<String>>,
     theorems_out: &mut Vec<String>,
 ) -> (i32, Vec<ProjectFinding>, Value) {
+    verify_lean_project_with_cache(repo_root, lp, spec, axioms_out, theorems_out, true)
+}
+
+pub fn verify_lean_project_with_cache(
+    repo_root: &Path,
+    lp: &LeanProjectSpec,
+    spec: &ProjectSpec,
+    axioms_out: &mut BTreeMap<String, Vec<String>>,
+    theorems_out: &mut Vec<String>,
+    use_cache: bool,
+) -> (i32, Vec<ProjectFinding>, Value) {
     let dir = repo_root.join(&lp.dir);
     let mut findings = Vec::new();
     if !dir.is_dir()
@@ -379,8 +404,29 @@ pub fn verify_lean_project(
         return (
             EXIT_STATIC,
             findings,
-            json!({"name": lp.name, "dir": lp.dir, "status": "FAIL"}),
+            json!({"name": lp.name, "dir": lp.dir, "status": "FAIL", "cached": false}),
         );
+    }
+
+    let t0 = Instant::now();
+    let allow_cache = use_cache
+        && crate::prove_cache::cache_enabled(false)
+        && crate::proof_models::effective_lean_memory_mb(spec.proofs.memory_limit_mb).is_none_or(|mb| mb >= 64);
+    let lean_ver = allow_cache.then(crate::prove_cache::detect_lean_version).flatten();
+    let cache_key = lean_ver.as_deref().and_then(|ver| {
+        crate::prove_cache::hash_lean_project_inputs(
+            &dir, &lp.modules, &lp.theorems,
+            spec.proofs.require_zero_sorry, spec.proofs.require_standard_axioms_only,
+            spec.proofs.memory_limit_mb, ver,
+        )
+    });
+    if let Some(hit) = cache_key.as_deref().and_then(crate::prove_cache::lookup_proof_cache) {
+        axioms_out.extend(hit.axioms_audited);
+        theorems_out.extend(hit.theorems_proved);
+        return (EXIT_PASS, findings, json!({
+            "name": lp.name, "dir": lp.dir, "status": "PASS", "cached": true,
+            "theorems_audited": lp.theorems.len(), "duration_ms": t0.elapsed().as_millis() as u64,
+        }));
     }
 
     findings.extend(scan_lean_project_shortcuts(
@@ -390,7 +436,6 @@ pub fn verify_lean_project(
         spec.proofs.require_standard_axioms_only,
     ));
 
-    let t0 = Instant::now();
     let mut code = EXIT_PASS;
     match run_lean_process("lake", &["build"], &dir, None, spec.proofs.timeout_seconds) {
         ProcResult::Finished { ok: true, .. } => {}
@@ -530,10 +575,21 @@ pub fn verify_lean_project(
     if findings.iter().any(|f| f.severity == "error") && code == EXIT_PASS {
         code = EXIT_STATIC;
     }
+    if code == EXIT_PASS {
+        if let (Some(ref key), Some(ref ver)) = (&cache_key, &lean_ver) {
+            let proj_axioms: BTreeMap<String, Vec<String>> = lp
+                .theorems
+                .iter()
+                .filter_map(|t| axioms_out.get(t).map(|v| (t.clone(), v.clone())))
+                .collect();
+            crate::prove_cache::store_proof_cache(key, ver, &lp.theorems, &proj_axioms);
+        }
+    }
     let meta = json!({
         "name": lp.name,
         "dir": lp.dir,
         "status": if code == EXIT_PASS { "PASS" } else { "FAIL" },
+        "cached": false,
         "theorems_audited": lp.theorems.len(),
         "duration_ms": t0.elapsed().as_millis() as u64,
     });

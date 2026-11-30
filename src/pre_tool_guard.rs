@@ -434,6 +434,20 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
                 ),
             );
         }
+        let weakens_proofs = Regex::new(
+            r"(?m)^\s*(require_zero_sorry|require_standard_axioms_only|prove_architecture|require_bound_specs)\s*:\s*false\b",
+        )
+        .unwrap();
+        if let Some(caps) = weakens_proofs.captures(content) {
+            let key = &caps[1];
+            return PreToolDecision::block(
+                "PRETOOL_BIRKIN_PROOF_WEAKENING",
+                format!(
+                    "[birkin pre-tool] Blocked weakening proof-integrity toggle `{key}: false` in {}. Fix the underlying invariant instead of disabling proof gates.",
+                    path.display()
+                ),
+            );
+        }
     }
     let norm_path = raw_path.replace('\\', "/");
     if norm_path.ends_with("birkin-policy.yaml")
@@ -448,6 +462,33 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
                 path.display()
             ),
         );
+    }
+
+    // 3b. Block Lean 4 proof shortcuts (`sorry`, `admit`, `native_decide`, custom `axiom`) in `.lean` edits
+    let norm_lower = norm_path.to_ascii_lowercase();
+    if norm_lower.ends_with(".lean") {
+        let cleaned = crate::prove_audit::strip_lean_comments(content);
+        let shortcut_re = Regex::new(r"\b(sorry|admit|native_decide)\b").unwrap();
+        let axiom_re = Regex::new(r"(?m)^\s*(?:(?:private|protected|local)\s+)*axiom\b").unwrap();
+        if let Some(caps) = shortcut_re.captures(&cleaned) {
+            return PreToolDecision::block(
+                "PRETOOL_LEAN_PROOF_SHORTCUT",
+                format!(
+                    "[birkin pre-tool] Blocked Lean proof shortcut `{}` in {}. Complete the proof using standard kernel axioms only.",
+                    &caps[1],
+                    path.display()
+                ),
+            );
+        }
+        if axiom_re.is_match(&cleaned) {
+            return PreToolDecision::block(
+                "PRETOOL_LEAN_PROOF_SHORTCUT",
+                format!(
+                    "[birkin pre-tool] Blocked custom `axiom` declaration in {}. Prove the obligation as a theorem instead.",
+                    path.display()
+                ),
+            );
+        }
     }
 
     // 4. Prevent exposing configured internal host aliases on user-facing/public surfaces

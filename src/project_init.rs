@@ -96,6 +96,9 @@ pub fn detect_project_spec(repo_root: &Path) -> ProjectSpec {
             dir: lean_dir.into(),
             modules: Vec::new(),
             theorems: Vec::new(),
+            bindings: Vec::new(),
+            parity_cmd: None,
+            allow_abstract: false,
         });
     }
 
