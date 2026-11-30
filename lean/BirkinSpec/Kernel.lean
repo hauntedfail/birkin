@@ -313,6 +313,7 @@ def handleRequest (req : JVal) : Except String JVal := do
       ciPending := ← reqNat req "ci_pending",
       ciFailed := ← reqNat req "ci_failed",
       requireZeroUnresolved := ← reqBool req "require_zero_unresolved",
+      reviewsObserved := ← reqBool req "reviews_observed",
       unresolvedReviews := ← reqNat req "unresolved_reviews",
       changesRequested := ← reqNat req "changes_requested",
       rateLimited := ← reqBool req "rate_limited",

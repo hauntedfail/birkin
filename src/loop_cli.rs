@@ -2,7 +2,7 @@
 
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::ledger::append_receipt;
-use crate::loop_contract::{evaluate_pr_loop, LoopOptions};
+use crate::loop_contract::{evaluate_pr_loop, repo_head_sha, repo_is_clean, LoopOptions};
 use crate::project_init::detect_project_spec;
 use crate::project_models::{find_repo_root, find_spec_file, load_project_spec, ProjectSpec};
 use clap::Args;
@@ -135,12 +135,25 @@ pub fn handle_loop(args: &LoopArgs) -> i32 {
         offline: args.offline,
     };
 
-    let eval = match evaluate_pr_loop(&repo_root, &spec, &opts) {
+    let mut eval = match evaluate_pr_loop(&repo_root, &spec, &opts) {
         Ok(e) => e,
         Err(e) => return emit_cli_error(args.as_json, &e),
     };
 
-    let admitted = eval.verdict.admitted;
+    // Guard against concurrent checkout/edits between evaluation and ledger recording.
+    let mut admitted = eval.verdict.admitted;
+    if admitted {
+        let cur_head = repo_head_sha(&repo_root);
+        let cur_clean = repo_is_clean(&repo_root);
+        if cur_head != eval.head_sha || !cur_clean {
+            admitted = false;
+            eval.next_action = "fix_local".into();
+            eval.verdict.admitted = false;
+            eval.verdict.reasons.push(
+                "[LOOP_CONCURRENT_REPO_CHANGE] Repository HEAD or working tree changed before receipt recording; re-run `birkin loop`.".into(),
+            );
+        }
+    }
     let exit_code = if admitted { EXIT_PASS } else { EXIT_STATIC };
 
     let mut receipt_sha: Option<String> = None;
@@ -148,6 +161,7 @@ pub fn handle_loop(args: &LoopArgs) -> i32 {
     if spec.telemetry.enabled && !args.no_receipt {
         let mut meta = Map::new();
         meta.insert("next_action".into(), json!(eval.next_action));
+        meta.insert("evaluated_head_sha".into(), json!(eval.head_sha));
         meta.insert("pr_number".into(), json!(eval.pr.number));
         meta.insert("pr_url".into(), json!(eval.pr.url));
         meta.insert("polls".into(), json!(eval.polls));
@@ -166,6 +180,16 @@ pub fn handle_loop(args: &LoopArgs) -> i32 {
         ) {
             Ok(entry) => {
                 receipt_sha = entry.get("receipt_sha256").and_then(|v| v.as_str()).map(str::to_owned);
+                // Re-verify HEAD still matches after append_receipt snapshot; never return PASS on drift.
+                let recorded_head = entry.get("git_head").and_then(|v| v.as_str()).map(str::to_owned);
+                if admitted && (recorded_head != eval.head_sha || repo_head_sha(&repo_root) != eval.head_sha) {
+                    admitted = false;
+                    eval.next_action = "fix_local".into();
+                    eval.verdict.admitted = false;
+                    eval.verdict.reasons.push(
+                        "[LOOP_RECEIPT_HEAD_MISMATCH] Ledger receipt recorded a different HEAD than evaluated; refusing PASS.".into(),
+                    );
+                }
             }
             Err(err) => {
                 eprintln!("[birkin] warning: failed recording receipt (loop): {err}");
@@ -173,6 +197,7 @@ pub fn handle_loop(args: &LoopArgs) -> i32 {
             }
         }
     }
+    let exit_code = if admitted { EXIT_PASS } else { EXIT_STATIC };
 
     let report = json!({
         "command": "loop",

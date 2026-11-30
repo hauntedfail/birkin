@@ -422,6 +422,8 @@ pub fn handle_hook_pre_complete(
         None
     };
 
+    let hook_started = std::time::Instant::now();
+    let hook_budget = std::time::Duration::from_secs(20);
     if !response_only {
         let (repo_root, spec) = match load_or_detect_spec(path) {
             Ok(v) => v,
@@ -483,10 +485,17 @@ pub fn handle_hook_pre_complete(
             .ok()
             .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
         if require_pr_converged || env_loop {
+            let rem_secs = hook_budget.saturating_sub(hook_started.elapsed()).as_secs();
+            if rem_secs == 0 {
+                eprintln!(
+                    "[birkin] Fail-closed: pre-complete budget exhausted before PR convergence check.\n{SELF_CONTAINED_HANDOFF_CONTRACT}"
+                );
+                return EXIT_STATIC;
+            }
             let loop_opts = LoopOptions {
                 pr_number: None,
                 wait: false,
-                timeout_secs: 30,
+                timeout_secs: rem_secs.min(12),
                 interval_secs: 5,
                 require_ci: true,
                 require_reviews: true,

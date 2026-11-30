@@ -438,6 +438,9 @@ def evalLoop (ev : LoopEvidence) : Verdict :=
     ++ (if ev.requireCi && ev.ciChecksObserved == 0 then
       ["[LOOP_CI_NO_CHECKS] Zero CI checks observed on PR HEAD; wait for CI registration or verify workflow triggers."]
      else [])
+    ++ (if ev.requireZeroUnresolved && !ev.reviewsObserved then
+      ["[LOOP_REVIEWS_UNOBSERVED] Pull Request review state was not completely observed (API rate-limited, 404, or unavailable); cannot admit while reviews are required."]
+     else [])
     ++ (if ev.requireZeroUnresolved && ev.changesRequested > 0 then
       [s!"[LOOP_CHANGES_REQUESTED] {ev.changesRequested} reviewer(s) currently request changes on PR."]
      else [])

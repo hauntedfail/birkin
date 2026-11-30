@@ -53,6 +53,7 @@ architecture:
         - "src/imports_parser.rs"
         - "src/lean_kernel.rs"
         - "src/ledger.rs"
+        - "src/loop_github.rs"
         - "src/prove_cache.rs"
         - "src/rust_ast_imports.rs"
         - "src/surface_audit.rs"
@@ -244,6 +245,7 @@ invariants:
         - "src/static_check.rs"
         - "src/live.rs"
         - "src/loop_contract.rs"
+        - "src/loop_github.rs"
         - "src/model_sync.rs"
         - "src/drift.rs"
       pattern: "\\bprintln!\\s*\\("
@@ -416,6 +418,7 @@ proofs:
         - BirkinSpec.loopConverged_ci_failed_false
         - BirkinSpec.loopConverged_ci_pending_false
         - BirkinSpec.loopConverged_ci_zero_observed_false
+        - BirkinSpec.loopConverged_reviews_unobserved_false
         - BirkinSpec.loopConverged_unresolved_reviews_false
         - BirkinSpec.loopConverged_changes_requested_false
         - BirkinSpec.loopConverged_rate_limited_false

@@ -7,10 +7,12 @@
      matching local HEAD.
   2. When `requireCi` holds, zero observed checks, pending checks, or failed
      checks prevent convergence.
-  3. When `requireZeroUnresolved` holds, unresolved review items or active
-     `CHANGES_REQUESTED` reviews prevent convergence.
+  3. When `requireZeroUnresolved` holds, unobserved review state, unresolved
+     review items, or active `CHANGES_REQUESTED` reviews prevent convergence
+     (even when `allowRateLimited = true`).
   4. When rate-limited (`rateLimited = true`), convergence fails closed unless
-     explicitly permitted (`allowRateLimited = true`).
+     explicitly permitted (`allowRateLimited = true`) AND all required evidence
+     (including reviews) was actually observed.
   5. The deterministic next-action classifier returns `.done` if and only if
      `loopConverged` holds.
 -/
@@ -47,6 +49,7 @@ structure LoopEvidence where
   ciPending             : Nat
   ciFailed              : Nat
   requireZeroUnresolved : Bool
+  reviewsObserved       : Bool
   unresolvedReviews     : Nat
   changesRequested      : Nat
   rateLimited           : Bool
@@ -60,12 +63,14 @@ def loopConverged (ev : LoopEvidence) : Bool :=
   && ev.prOpenOrMerged
   && ev.prHeadMatches
   && (!ev.requireCi || (decide (0 < ev.ciChecksObserved) && ev.ciPending == 0 && ev.ciFailed == 0))
-  && (!ev.requireZeroUnresolved || (ev.unresolvedReviews == 0 && ev.changesRequested == 0))
+  && (!ev.requireZeroUnresolved || (ev.reviewsObserved && ev.unresolvedReviews == 0 && ev.changesRequested == 0))
   && (!ev.rateLimited || ev.allowRateLimited)
 
 def loopNextAction (ev : LoopEvidence) : LoopNextAction :=
   if !ev.cleanTree || !ev.receiptsVerified then
     .fixLocal
+  else if ev.rateLimited && !ev.allowRateLimited && !ev.prExists then
+    .waitRateLimit
   else if !ev.prExists || !ev.prOpenOrMerged || !ev.prHeadMatches then
     .pushOrOpenPr
   else if ev.requireCi && decide (0 < ev.ciFailed) then
@@ -74,6 +79,8 @@ def loopNextAction (ev : LoopEvidence) : LoopNextAction :=
     .fixReviews
   else if ev.requireCi && (decide (0 < ev.ciPending) || ev.ciChecksObserved == 0) then
     .waitCi
+  else if ev.requireZeroUnresolved && !ev.reviewsObserved then
+    if ev.rateLimited then .waitRateLimit else .fixReviews
   else if ev.rateLimited && !ev.allowRateLimited then
     .waitRateLimit
   else
@@ -125,6 +132,12 @@ theorem loopConverged_ci_zero_observed_false (ev : LoopEvidence)
     loopConverged ev = false := by
   simp [loopConverged, hci, hz]
 
+theorem loopConverged_reviews_unobserved_false (ev : LoopEvidence)
+    (hrev : ev.requireZeroUnresolved = true)
+    (hu : ev.reviewsObserved = false) :
+    loopConverged ev = false := by
+  simp [loopConverged, hrev, hu]
+
 theorem loopConverged_unresolved_reviews_false (ev : LoopEvidence)
     (hrev : ev.requireZeroUnresolved = true)
     (hu : 0 < ev.unresolvedReviews) :
@@ -154,14 +167,14 @@ theorem loopConverged_rate_limited_false (ev : LoopEvidence)
 theorem loopNextAction_done_iff (ev : LoopEvidence) :
     loopNextAction ev = .done ↔ loopConverged ev = true := by
   cases ev with
-  | mk ct rv pe pom phm rci obs pend fail rrev unres chg rl arl =>
+  | mk ct rv pe pom phm rci obs pend fail rrev robs unres chg rl arl =>
     unfold loopNextAction loopConverged
     cases ct
     · simp
     cases rv
     · simp
     cases pe
-    · simp
+    · cases rl <;> cases arl <;> simp
     cases pom
     · simp
     cases phm
@@ -169,11 +182,23 @@ theorem loopNextAction_done_iff (ev : LoopEvidence) :
     cases rci
     · cases rrev
       · cases rl <;> cases arl <;> simp
-      · cases unres <;> cases chg <;> cases rl <;> cases arl <;> simp
+      · cases unres
+        · cases chg
+          · cases robs <;> cases rl <;> cases arl <;> simp
+          · simp
+        · simp
     · cases fail
       · cases rrev
         · cases pend <;> cases obs <;> cases rl <;> cases arl <;> simp
-        · cases unres <;> cases chg <;> cases pend <;> cases obs <;> cases rl <;> cases arl <;> simp
+        · cases unres
+          · cases chg
+            · cases pend
+              · cases obs
+                · simp
+                · cases robs <;> cases rl <;> cases arl <;> simp
+              · simp
+            · simp
+          · simp
       · simp
 
 end BirkinSpec
