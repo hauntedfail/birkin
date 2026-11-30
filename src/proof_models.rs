@@ -111,6 +111,44 @@ pub struct LeanProjectSpec {
     pub modules: Vec<String>,
     #[serde(default)]
     pub theorems: Vec<String>,
+    #[serde(default)]
+    pub bindings: Vec<String>,
+    #[serde(default)]
+    pub parity_cmd: Option<String>,
+    #[serde(default)]
+    pub allow_abstract: bool,
+}
+
+fn default_min_kill_rate_pct() -> u32 {
+    100
+}
+
+fn default_falsify_timeout() -> u64 {
+    120
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FalsifyTargetSpec {
+    pub id: String,
+    pub file: String,
+    pub find: String,
+    pub replace: String,
+    #[serde(default)]
+    pub verify_cmd: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FalsifySpec {
+    #[serde(default)]
+    pub verify_cmd: Option<String>,
+    #[serde(default = "default_min_kill_rate_pct")]
+    pub min_kill_rate_pct: u32,
+    #[serde(default = "default_falsify_timeout")]
+    pub timeout_seconds: u64,
+    #[serde(default)]
+    pub targets: Vec<FalsifyTargetSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -349,6 +387,8 @@ pub struct ProofsSpec {
     #[serde(default = "default_true")]
     pub prove_architecture: bool,
     #[serde(default)]
+    pub require_bound_specs: bool,
+    #[serde(default)]
     pub state_machines: Vec<StateMachineSpec>,
     #[serde(default)]
     pub policies: Vec<PolicyProofSpec>,
@@ -358,6 +398,8 @@ pub struct ProofsSpec {
     pub ui_uniformity: Option<UiUniformityProofSpec>,
     #[serde(default)]
     pub data_relations: Option<DataRelationsProofSpec>,
+    #[serde(default)]
+    pub falsify: Option<FalsifySpec>,
 }
 
 impl Default for ProofsSpec {
@@ -369,11 +411,13 @@ impl Default for ProofsSpec {
             require_zero_sorry: true,
             require_standard_axioms_only: true,
             prove_architecture: true,
+            require_bound_specs: false,
             state_machines: Vec::new(),
             policies: Vec::new(),
             lean_projects: Vec::new(),
             ui_uniformity: None,
             data_relations: None,
+            falsify: None,
         }
     }
 }
@@ -440,6 +484,25 @@ impl ProofsSpec {
             }
             if lp.dir.trim().is_empty() {
                 return Err(format!("Lean project '{name}' must declare a non-empty dir"));
+            }
+            if let Some(ref cmd) = lp.parity_cmd {
+                if cmd.trim().is_empty() {
+                    return Err(format!(
+                        "Lean project '{name}' parity_cmd must be non-empty when set"
+                    ));
+                }
+            }
+        }
+
+        if let Some(ref falsify) = self.falsify {
+            if falsify.min_kill_rate_pct > 100 {
+                return Err(format!(
+                    "proofs.falsify.min_kill_rate_pct must be between 0 and 100 (got {})",
+                    falsify.min_kill_rate_pct
+                ));
+            }
+            if falsify.timeout_seconds == 0 {
+                return Err("proofs.falsify.timeout_seconds must be a positive integer".into());
             }
         }
 

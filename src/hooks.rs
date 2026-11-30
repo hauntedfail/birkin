@@ -190,14 +190,7 @@ pub fn run_pre_commit_hook(repo_root: &Path) -> Result<(i32, Vec<ProjectFinding>
     let t0 = Instant::now();
     let (spec, _) = load_project_spec(&resolved, None)?;
     let out = Command::new("git")
-        .args([
-            "-C",
-            &resolved.to_string_lossy(),
-            "diff",
-            "--cached",
-            "--name-only",
-            "--diff-filter=ACMR",
-        ])
+        .args(["-C", &resolved.to_string_lossy(), "diff", "--cached", "--name-only", "--diff-filter=ACMR"])
         .output()
         .map_err(|e| format!("Failed invoking git diff --cached: {e}"))?;
     let staged_rels: Vec<String> = String::from_utf8_lossy(&out.stdout)
@@ -510,22 +503,32 @@ def transform_tool_result(tool_name: str = "", args: Any = None, **kwargs: Any) 
 
 def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, final_response: str | None = None, **kwargs: Any) -> dict[str, str] | None:
     """Require passing revision-pinned Birkin receipts and self-contained handoffs after edits."""
-    if not changed_paths or attempt >= 2:
+    if attempt >= 2:
         return None
     birkin_bin = _resolve_bin()
     if not birkin_bin:
         return None
     draft = final_response if isinstance(final_response, str) else str(kwargs.get("final_response") or "")
-    roots: list[Path] = []
-    seen: set[str] = set()
-    for raw in changed_paths:
+    roots, seen = [], set()
+    for raw in (changed_paths or []):
         root = _find_birkin_repo_root(Path(raw).expanduser())
-        if root is not None:
-            key = str(root.resolve())
-            if key not in seen:
-                seen.add(key)
-                roots.append(root)
+        if root is not None and str(root.resolve()) not in seen:
+            seen.add(str(root.resolve()))
+            roots.append(root)
     failures: list[str] = []
+    if not roots:
+        cwd_root = _find_birkin_repo_root(Path.cwd())
+        if cwd_root is not None:
+            try:
+                gs = subprocess.run(["git", "-C", str(cwd_root), "status", "--porcelain"], capture_output=True, text=True, timeout=3, check=False)
+                if gs.returncode != 0:
+                    failures.append(f"{{cwd_root.name}}: git status failed (exit {{gs.returncode}}); cannot confirm clean tree.")
+                elif gs.stdout.strip():
+                    roots.append(cwd_root)
+            except Exception as exc:
+                failures.append(f"{{cwd_root.name}}: git status inspection failed ({{exc}}); cannot confirm clean tree.")
+    if not roots and not changed_paths and not failures:
+        return None
     for root in roots:
         try:
             cmd = [birkin_bin, "hook", "pre-complete", str(root), "--require", "check,verify", "--auto-proofs", "--attempt", str(attempt)]
@@ -537,14 +540,11 @@ def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, fina
                 failures.append(f"{{root.name}}: {{msg}}")
         except subprocess.TimeoutExpired:
             failures.append(f"{{root.name}}: birkin hook pre-complete timed out after 25s (receipt/delivery verification incomplete).")
-        except Exception:
-            continue
-    if not roots and draft.strip():
+        except Exception as exc:
+            failures.append(f"{{root.name}}: Birkin pre-complete hook failed ({{exc}})")
+    if not roots and not failures and draft.strip():
         try:
-            proc = subprocess.run(
-                [birkin_bin, "hook", "pre-complete", "--response-only", "--attempt", str(attempt), "--response-stdin"],
-                input=draft, capture_output=True, text=True, timeout=10, check=False,
-            )
+            proc = subprocess.run([birkin_bin, "hook", "pre-complete", "--response-only", "--attempt", str(attempt), "--response-stdin"], input=draft, capture_output=True, text=True, timeout=10, check=False)
             if proc.returncode != 0:
                 failures.append((proc.stderr or proc.stdout or "Incomplete fragment-only handoff.").strip())
         except Exception:

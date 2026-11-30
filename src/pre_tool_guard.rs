@@ -392,22 +392,42 @@ fn spec_repo_root(path: &Path) -> PathBuf {
     find_repo_root(path)
 }
 
+fn effective_spec_content(path: &Path, args: &Value, raw_new: &str) -> Result<String, String> {
+    let Some(old_str) = extract_str(args, &["old_string", "old_text", "Target"]) else {
+        return Ok(raw_new.to_string());
+    };
+    if old_str.is_empty() || !path.exists() {
+        return Ok(raw_new.to_string());
+    }
+    let current = std::fs::read_to_string(path)
+        .map_err(|e| format!("Unable to read {} to validate partial edit: {e}", path.display()))?;
+    let replace_all = args.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
+    Ok(if replace_all {
+        current.replace(old_str, raw_new)
+    } else {
+        current.replacen(old_str, raw_new, 1)
+    })
+}
+
 fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDecision {
     let Some(raw_path) = extract_str(args, &["path", "file_path"]) else {
         return PreToolDecision::allow();
     };
     let path = PathBuf::from(raw_path.trim());
+    let has_old = extract_str(args, &["old_string", "old_text", "Target"]).is_some_and(|s| !s.is_empty());
     let content = extract_str(args, &["content", "new_string", "patch"]).unwrap_or("");
-    if content.is_empty() {
+    if content.is_empty() && !has_old {
         return PreToolDecision::allow();
     }
 
     // 3. Prevent weakening `.birkin/config.yaml` or global `birkin-policy.yaml`
     if is_birkin_spec_path(&path) {
-        let disables_ci_parity = Regex::new(r"(?m)^\s*check_ci_parity\s*:\s*false\b")
-            .unwrap()
-            .is_match(content);
-        if disables_ci_parity {
+        let resulting = match effective_spec_content(&path, args, content) {
+            Ok(text) => text,
+            Err(msg) => return PreToolDecision::block("PRETOOL_BIRKIN_PROOF_WEAKENING", format!("[birkin pre-tool] {msg}")),
+        };
+        let disables_ci_parity = Regex::new(r"(?m)^\s*check_ci_parity\s*:\s*false\b").unwrap();
+        if disables_ci_parity.is_match(content) || disables_ci_parity.is_match(&resulting) {
             let repo_root = spec_repo_root(&path);
             let ci_cmds = extract_verify_like_ci_commands(&repo_root);
             if !ci_cmds.is_empty() {
@@ -415,39 +435,73 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
                     "PRETOOL_BIRKIN_GATE_WEAKENING",
                     format!(
                         "[birkin pre-tool] Blocked setting `check_ci_parity: false` in {}: repository defines {} CI verification command(s) (first in {}). Keep `check_ci_parity: true` and mirror CI commands in verify.commands.",
-                        path.display(),
-                        ci_cmds.len(),
-                        ci_cmds[0].0
+                        path.display(), ci_cmds.len(), ci_cmds[0].0
                     ),
                 );
             }
         }
-        if Regex::new(r"(?m)^\s*delivery_mode\s*:\s*direct_allowed\b")
-            .unwrap()
-            .is_match(content)
-        {
+        let direct_re = Regex::new(r"(?m)^\s*delivery_mode\s*:\s*direct_allowed\b").unwrap();
+        if direct_re.is_match(content) || direct_re.is_match(&resulting) {
             return PreToolDecision::block(
                 "PRETOOL_BIRKIN_GATE_WEAKENING",
-                format!(
-                    "[birkin pre-tool] Blocked setting `delivery_mode: direct_allowed` in {}. Use Pull Request delivery (`delivery_mode: pr_required`).",
-                    path.display()
-                ),
+                format!("[birkin pre-tool] Blocked setting `delivery_mode: direct_allowed` in {}. Use Pull Request delivery (`delivery_mode: pr_required`).", path.display()),
+            );
+        }
+        let weakens_proofs = Regex::new(
+            r#"(?m)(?:^|[{,])\s*["']?(require_zero_sorry|require_standard_axioms_only|prove_architecture|require_bound_specs)["']?\s*:\s*(?:false|False|FALSE)\b"#,
+        ).unwrap();
+        if let Some(caps) = weakens_proofs.captures(content).or_else(|| weakens_proofs.captures(&resulting)) {
+            let key = &caps[1];
+            return PreToolDecision::block(
+                "PRETOOL_BIRKIN_PROOF_WEAKENING",
+                format!("[birkin pre-tool] Blocked weakening proof-integrity toggle `{key}: false` in {}. Fix the underlying invariant instead of disabling proof gates.", path.display()),
+            );
+        }
+        let bound_true = Regex::new(r#"(?m)(?:^|[{,])\s*["']?require_bound_specs["']?\s*:\s*(?:true|True|TRUE)\b"#).unwrap();
+        if path.exists() && std::fs::read_to_string(&path).ok().is_some_and(|orig| bound_true.is_match(&orig)) && !bound_true.is_match(&resulting) {
+            return PreToolDecision::block(
+                "PRETOOL_BIRKIN_PROOF_WEAKENING",
+                format!("[birkin pre-tool] Blocked deleting or disabling `require_bound_specs: true` in {}.", path.display()),
             );
         }
     }
     let norm_path = raw_path.replace('\\', "/");
-    if norm_path.ends_with("birkin-policy.yaml")
-        && Regex::new(r"(?m)^\s*(?:require_pr_workflow|require_git_pre_push_hook|require_self_hosted_fonts)\s*:\s*false\b")
-            .unwrap()
-            .is_match(content)
-    {
-        return PreToolDecision::block(
-            "PRETOOL_BIRKIN_GATE_WEAKENING",
-            format!(
-                "[birkin pre-tool] Blocked weakening global Birkin runtime guard (`require_pr_workflow` / `require_git_pre_push_hook` / `require_self_hosted_fonts: false`) in {}.",
-                path.display()
-            ),
-        );
+    if norm_path.ends_with("birkin-policy.yaml") {
+        let resulting = match effective_spec_content(&path, args, content) {
+            Ok(text) => text,
+            Err(msg) => return PreToolDecision::block("PRETOOL_BIRKIN_GATE_WEAKENING", format!("[birkin pre-tool] {msg}")),
+        };
+        let policy_re = Regex::new(r"(?m)^\s*(?:require_pr_workflow|require_git_pre_push_hook|require_self_hosted_fonts)\s*:\s*false\b").unwrap();
+        if policy_re.is_match(content) || policy_re.is_match(&resulting) {
+            return PreToolDecision::block(
+                "PRETOOL_BIRKIN_GATE_WEAKENING",
+                format!("[birkin pre-tool] Blocked weakening global Birkin runtime guard (`require_pr_workflow` / `require_git_pre_push_hook` / `require_self_hosted_fonts: false`) in {}.", path.display()),
+            );
+        }
+    }
+
+    // 3b. Block Lean 4 proof shortcuts (`sorry`, `admit`, `native_decide`, custom `axiom`) in `.lean` edits
+    let norm_lower = norm_path.to_ascii_lowercase();
+    if norm_lower.ends_with(".lean") {
+        let resulting = match effective_spec_content(&path, args, content) {
+            Ok(text) => text,
+            Err(msg) => return PreToolDecision::block("PRETOOL_LEAN_PROOF_SHORTCUT", format!("[birkin pre-tool] {msg}")),
+        };
+        let cleaned = crate::prove_audit::strip_lean_comments(&resulting);
+        let shortcut_re = Regex::new(r"\b(sorry|admit|native_decide)\b").unwrap();
+        let axiom_re = Regex::new(r"(?m)^\s*(?:(?:private|protected|local)\s+)*axiom\b").unwrap();
+        if let Some(caps) = shortcut_re.captures(&cleaned) {
+            return PreToolDecision::block(
+                "PRETOOL_LEAN_PROOF_SHORTCUT",
+                format!("[birkin pre-tool] Blocked Lean proof shortcut `{}` in {}. Complete the proof using standard kernel axioms only.", &caps[1], path.display()),
+            );
+        }
+        if axiom_re.is_match(&cleaned) {
+            return PreToolDecision::block(
+                "PRETOOL_LEAN_PROOF_SHORTCUT",
+                format!("[birkin pre-tool] Blocked custom `axiom` declaration in {}. Prove the obligation as a theorem instead.", path.display()),
+            );
+        }
     }
 
     // 4. Prevent exposing configured internal host aliases on user-facing/public surfaces

@@ -431,7 +431,9 @@ pub fn build_readiness_scorecard(
     let has_proof_obligations = (spec.proofs.prove_architecture && has_layers)
         || !spec.proofs.state_machines.is_empty()
         || !spec.proofs.policies.is_empty()
-        || !spec.proofs.lean_projects.is_empty();
+        || !spec.proofs.lean_projects.is_empty()
+        || spec.proofs.ui_uniformity.is_some()
+        || spec.proofs.data_relations.is_some();
     let prove_receipts = ledger_entries
         .iter()
         .filter(|e| {
@@ -439,6 +441,22 @@ pub fn build_readiness_scorecard(
                 && e.get("outcome").and_then(Value::as_str) == Some("PASS")
         })
         .count();
+    let unbound_lean_projects: Vec<&str> = spec
+        .proofs
+        .lean_projects
+        .iter()
+        .filter(|lp| {
+            let has_bindings = lp.bindings.iter().any(|b| !b.trim().is_empty());
+            let has_parity = lp.parity_cmd.as_deref().is_some_and(|c| !c.trim().is_empty());
+            !lp.allow_abstract && !has_bindings && !has_parity
+        })
+        .map(|lp| lp.name.as_str())
+        .collect();
+    let proofs_status = if !has_proof_obligations || prove_receipts == 0 {
+        "WARN"
+    } else {
+        "PASS"
+    };
 
     json!({
         "orientation": {
@@ -470,11 +488,12 @@ pub fn build_readiness_scorecard(
             "findings": inv_f.len(),
         },
         "proofs": {
-            "status": if has_proof_obligations { "PASS" } else { "WARN" },
+            "status": proofs_status,
             "prove_architecture": spec.proofs.prove_architecture && has_layers,
             "state_machines": spec.proofs.state_machines.len(),
             "policies": spec.proofs.policies.len(),
             "lean_projects": spec.proofs.lean_projects.len(),
+            "unbound_lean_projects": unbound_lean_projects,
             "passing_prove_receipts": prove_receipts,
         },
         "observability": {

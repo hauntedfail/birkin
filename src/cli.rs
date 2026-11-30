@@ -5,6 +5,7 @@ use crate::constants::{
     combine_exit_codes, default_hermes_home, EXIT_PASS, EXIT_TOOL_ERROR,
 };
 use crate::drift::verify_drift;
+use crate::falsify_cli::{handle_falsify, FalsifyArgs};
 use crate::hook_cli::{dispatch_hook, HookAction};
 use crate::live::verify_live;
 use crate::model_sync::{format_model_sync_human, sync_provider_models, ModelSyncMode};
@@ -117,9 +118,13 @@ pub enum Commands {
         no_receipt: bool,
         #[arg(long)]
         skip_lean_projects: bool,
+        #[arg(long = "no-cache")]
+        no_cache: bool,
         #[arg(long, default_value = "cli")]
         surface: String,
     },
+    /// Inject isolated code mutants and verify that tests/proofs kill them
+    Falsify(FalsifyArgs),
     /// Run narrow semantic rules against diffs or files
     Review {
         #[command(flatten)]
@@ -417,6 +422,7 @@ pub fn dispatch(cli: Cli) -> i32 {
             emit,
             no_receipt,
             skip_lean_projects,
+            no_cache,
             surface,
         } => handle_prove(
             &common.path,
@@ -424,9 +430,11 @@ pub fn dispatch(cli: Cli) -> i32 {
             emit.as_deref(),
             no_receipt,
             skip_lean_projects,
+            no_cache,
             &surface,
             common.as_json,
         ),
+        Commands::Falsify(args) => handle_falsify(&args),
         Commands::Review {
             common,
             staged,

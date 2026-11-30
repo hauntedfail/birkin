@@ -10,7 +10,9 @@ use crate::prove_data::{emit_data_relations_lean, DataRelationsFacts};
 use crate::prove_ui::{emit_ui_uniformity_lean, UiUniformityFacts};
 use std::collections::{BTreeMap, BTreeSet};
 
-const LEAN_PRELUDE: &str = include_str!("prove_prelude.lean");
+pub const LEAN_PRELUDE: &str = include_str!("prove_prelude.lean");
+
+const IMPORT_PRELUDE_HEADER: &str = "import BirkinProofPrelude\nset_option maxRecDepth 65536\nset_option maxHeartbeats 1000000\nnamespace BirkinProof\n";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LayerEdgeFact {
@@ -292,7 +294,24 @@ pub fn generate_lean_obligation(
     ui_facts: Option<&UiUniformityFacts>,
     data_facts: Option<&DataRelationsFacts>,
 ) -> Result<GeneratedObligation, Vec<ProjectFinding>> {
-    let mut out = String::from(LEAN_PRELUDE);
+    generate_lean_obligation_with_mode(spec, layer_edges, scoped_imports, ui_facts, data_facts, true)
+}
+
+/// Compile repository proof obligations, either inlining the prelude (standalone) or importing
+/// precompiled `BirkinProofPrelude.olean`.
+pub fn generate_lean_obligation_with_mode(
+    spec: &ProjectSpec,
+    layer_edges: &[LayerEdgeFact],
+    scoped_imports: &[ScopedImportFact],
+    ui_facts: Option<&UiUniformityFacts>,
+    data_facts: Option<&DataRelationsFacts>,
+    inline_prelude: bool,
+) -> Result<GeneratedObligation, Vec<ProjectFinding>> {
+    let mut out = if inline_prelude {
+        String::from(LEAN_PRELUDE)
+    } else {
+        String::from(IMPORT_PRELUDE_HEADER)
+    };
     let mut theorems: Vec<String> = Vec::new();
     let mut architecture_dag_proved = false;
     let mut layer_edges_proved = 0usize;

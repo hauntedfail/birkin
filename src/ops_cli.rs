@@ -11,7 +11,7 @@ use crate::hooks::{install_claude_hook, install_git_pre_commit_hook, install_her
 use crate::ledger::{append_receipt, verify_receipts_for_current_state};
 use crate::project_init::detect_project_spec;
 use crate::project_models::{find_repo_root, find_spec_file, load_project_spec, ProjectSpec};
-use crate::prove::run_prove;
+use crate::prove::run_prove_with_options;
 use crate::steer::analyze_telemetry;
 use clap::Args;
 use serde_json::{json, Map, Value};
@@ -236,6 +236,7 @@ pub fn handle_prove(
     emit_path: Option<&Path>,
     no_receipt: bool,
     skip_lean_projects: bool,
+    no_cache: bool,
     surface: &str,
     as_json: bool,
 ) -> i32 {
@@ -247,7 +248,7 @@ pub fn handle_prove(
         }
     };
 
-    let outcome = run_prove(&repo_root, &spec, emit_path, skip_lean_projects);
+    let outcome = run_prove_with_options(&repo_root, &spec, emit_path, skip_lean_projects, !no_cache);
     let passed = outcome.exit_code == EXIT_PASS;
 
     let mut receipt: Option<Map<String, Value>> = None;
@@ -303,6 +304,8 @@ pub fn handle_prove(
         "custom_projects": outcome.custom_projects,
         "theorems_proved": outcome.theorems_proved,
         "axioms_audited": outcome.axioms_audited,
+        "cache_hits": outcome.cache_hits,
+        "prelude_cached": outcome.prelude_cached,
         "tcb": "Lean 4 kernel verifies DAG acyclicity, extracted import-graph compliance, state-machine/policy theorems, and custom proofs; Rust import extraction and git tree snapshotting form the host TCB.",
         "findings": outcome.findings,
         "receipt": receipt,

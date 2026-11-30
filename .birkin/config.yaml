@@ -53,6 +53,7 @@ architecture:
         - "src/imports_parser.rs"
         - "src/lean_kernel.rs"
         - "src/ledger.rs"
+        - "src/prove_cache.rs"
         - "src/rust_ast_imports.rs"
         - "src/surface_audit.rs"
         - "src/typography_audit.rs"
@@ -70,6 +71,7 @@ architecture:
         - "src/live.rs"
         - "src/model_sync.rs"
         - "src/drift.rs"
+        - "src/falsify.rs"
         - "src/guides.rs"
         - "src/lean_certify.rs"
         - "src/ops_contract.rs"
@@ -107,6 +109,7 @@ architecture:
     - name: cli
       paths:
         - "src/cli.rs"
+        - "src/falsify_cli.rs"
         - "src/hook_cli.rs"
         - "src/project_cli.rs"
         - "src/ops_cli.rs"
@@ -146,6 +149,8 @@ architecture:
         - "src/plan_contract.rs"
         - "src/pre_tool_guard.rs"
         - "src/static_check.rs"
+        - "src/falsify.rs"
+        - "src/prove_cache.rs"
         - "src/prove_data.rs"
         - "src/prove_lean.rs"
         - "src/prove_ui.rs"
@@ -321,6 +326,9 @@ proofs:
     - name: birkin-spec
       dir: lean
       modules: [BirkinSpec]
+      bindings:
+        - src/lean_kernel.rs
+        - tests/lean_oracle_diff.rs
       theorems:
         - BirkinSpec.ExitCode.combineAll_eq_pass_iff
         - BirkinSpec.birkin_six_layer_dag_acyclic
