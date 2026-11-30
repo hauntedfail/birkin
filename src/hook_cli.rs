@@ -2,7 +2,10 @@
 
 use crate::config_utils::load_policy;
 use crate::constants::{default_hermes_home, EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
-use crate::delivery_contract::{evaluate_delivery_complete, resolve_delivery_policy};
+use crate::delivery_contract::{
+    evaluate_delivery_complete_with_pr_lookup, resolve_delivery_policy,
+};
+use crate::loop_contract::{evaluate_pr_loop, query_github_pr_status_hybrid, LoopOptions};
 use crate::hooks::{
     extract_claude_edited_paths, read_claude_stdin_payload, run_post_edit_hook,
     run_pre_commit_hook,
@@ -81,6 +84,8 @@ pub enum HookAction {
         attempt: u32,
         #[arg(long = "response-only")]
         response_only: bool,
+        #[arg(long = "require-pr-converged")]
+        require_pr_converged: bool,
     },
 }
 
@@ -402,6 +407,7 @@ pub fn handle_hook_pre_complete(
     response_stdin: bool,
     attempt: u32,
     response_only: bool,
+    require_pr_converged: bool,
 ) -> i32 {
     let draft_response = if let Some(inline) = response {
         Some(inline.to_string())
@@ -450,7 +456,13 @@ pub fn handle_hook_pre_complete(
             }
         };
         if delivery_required {
-            match evaluate_delivery_complete(&repo_root, &spec, None, true) {
+            match evaluate_delivery_complete_with_pr_lookup(
+                &repo_root,
+                &spec,
+                None,
+                true,
+                query_github_pr_status_hybrid,
+            ) {
                 Ok(eval) if !eval.verdict.admitted => {
                     let reasons = eval.verdict.reasons.join("; ");
                     eprintln!(
@@ -461,6 +473,40 @@ pub fn handle_hook_pre_complete(
                 Err(err) => {
                     eprintln!(
                         "[birkin] Fail-closed: delivery workflow kernel error: {err}\n{SELF_CONTAINED_HANDOFF_CONTRACT}"
+                    );
+                    return EXIT_STATIC;
+                }
+                _ => {}
+            }
+        }
+        let env_loop = std::env::var("BIRKIN_REQUIRE_PR_LOOP")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+        if require_pr_converged || env_loop {
+            let loop_opts = LoopOptions {
+                pr_number: None,
+                wait: false,
+                timeout_secs: 30,
+                interval_secs: 5,
+                require_ci: true,
+                require_reviews: true,
+                allow_rate_limited: false,
+                ignore_checks: Vec::new(),
+                required_receipts: reqs.clone(),
+                offline: false,
+            };
+            match evaluate_pr_loop(&repo_root, &spec, &loop_opts) {
+                Ok(eval) if !eval.verdict.admitted => {
+                    let reasons = eval.verdict.reasons.join("; ");
+                    eprintln!(
+                        "[birkin] PR convergence gate blocked completion (next_action={}): {reasons}\nRun `birkin loop --wait` and resolve CI/review findings before reporting done.\n{SELF_CONTAINED_HANDOFF_CONTRACT}",
+                        eval.next_action
+                    );
+                    return EXIT_STATIC;
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[birkin] Fail-closed: PR loop convergence error: {err}\n{SELF_CONTAINED_HANDOFF_CONTRACT}"
                     );
                     return EXIT_STATIC;
                 }
@@ -526,6 +572,7 @@ pub fn dispatch_hook(action: HookAction) -> i32 {
             response_stdin,
             attempt,
             response_only,
+            require_pr_converged,
         } => handle_hook_pre_complete(
             &path,
             &require,
@@ -535,6 +582,7 @@ pub fn dispatch_hook(action: HookAction) -> i32 {
             response_stdin,
             attempt,
             response_only,
+            require_pr_converged,
         ),
     }
 }

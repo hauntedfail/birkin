@@ -29,6 +29,8 @@ pub mod lean_certify;
 pub mod lean_kernel;
 pub mod ledger;
 pub mod live;
+pub mod loop_cli;
+pub mod loop_contract;
 pub mod model_sync;
 pub mod models;
 pub mod ops_cli;

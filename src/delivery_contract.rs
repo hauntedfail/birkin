@@ -425,65 +425,46 @@ pub fn evaluate_delivery_push_with_commits(
 
 /// Evaluate completion / PR delivery admission (`action = "complete"`).
 pub fn evaluate_delivery_complete(
-    repo_root: &Path,
-    spec: &ProjectSpec,
-    policy_override: Option<&Path>,
-    check_remote_and_pr: bool,
+    repo_root: &Path, spec: &ProjectSpec, policy_override: Option<&Path>, check_remote_and_pr: bool,
 ) -> Result<DeliveryEvaluation, String> {
+    evaluate_delivery_complete_with_pr_lookup(repo_root, spec, policy_override, check_remote_and_pr, query_github_pr_status)
+}
+
+/// Evaluate completion / PR delivery admission with a caller-supplied GitHub PR lookup function.
+pub fn evaluate_delivery_complete_with_pr_lookup<F>(
+    repo_root: &Path, spec: &ProjectSpec, policy_override: Option<&Path>, check_remote_and_pr: bool, pr_lookup: F,
+) -> Result<DeliveryEvaluation, String>
+where
+    F: FnOnce(&Path, &str, &str, bool) -> (bool, bool, bool, Option<String>),
+{
     let (pr_required, protected) = resolve_delivery_policy(spec, policy_override)?;
     let branch = current_git_branch(repo_root);
     let head = repo_head_sha(repo_root);
     let has_remote = repo_has_remote(repo_root);
     let clean_tree = repo_is_clean(repo_root);
-    let is_protected = branch
-        .as_deref()
-        .is_some_and(|b| is_branch_protected(b, &protected));
+    let is_protected = branch.as_deref().is_some_and(|b| is_branch_protected(b, &protected));
     let is_feature = branch.is_some() && !is_protected;
     let (receipts_ok, missing_receipts) = check_receipts(repo_root, spec, true);
 
-    let mut remote_matches = false;
-    let mut pr_exists = false;
-    let mut pr_head_matches = false;
-    let mut merged_via_pr = false;
-    let mut pr_url = None;
-
+    let (mut remote_matches, mut pr_exists, mut pr_head_matches, mut merged_via_pr, mut pr_url) =
+        (false, false, false, false, None);
     if pr_required && has_remote && check_remote_and_pr {
         if let (Some(b), Some(sha)) = (branch.as_deref(), head.as_deref()) {
-            if !is_protected {
-                remote_matches = remote_branch_matches_head(repo_root, b, sha);
-            }
-            let (pe, pm, mv, url) = query_github_pr_status(repo_root, b, sha, is_protected);
-            pr_exists = pe;
-            pr_head_matches = pm;
-            merged_via_pr = mv;
-            pr_url = url;
+            if !is_protected { remote_matches = remote_branch_matches_head(repo_root, b, sha); }
+            let (pe, pm, mv, url) = pr_lookup(repo_root, b, sha, is_protected);
+            pr_exists = pe; pr_head_matches = pm; merged_via_pr = mv; pr_url = url;
         }
     }
 
     let req = KernelDeliveryRequest {
-        action: "complete".into(),
-        pr_required,
-        is_protected_branch: is_protected,
-        is_feature_branch: is_feature,
-        has_remote,
-        has_commits: head.is_some(),
-        is_merge_commit: false,
-        clean_tree,
-        receipts_verified: receipts_ok,
-        remote_head_matches: remote_matches,
-        pr_exists,
-        pr_head_matches,
-        merged_via_pr,
+        action: "complete".into(), pr_required, is_protected_branch: is_protected, is_feature_branch: is_feature,
+        has_remote, has_commits: head.is_some(), is_merge_commit: false, clean_tree,
+        receipts_verified: receipts_ok, remote_head_matches: remote_matches, pr_exists, pr_head_matches, merged_via_pr,
     };
     let verdict = eval_delivery(&req)?;
     Ok(DeliveryEvaluation {
-        request: req,
-        verdict,
-        current_branch: branch.clone(),
-        target_branch: branch,
-        head_sha: head,
-        pr_url,
-        missing_receipts,
+        request: req, verdict, current_branch: branch.clone(), target_branch: branch,
+        head_sha: head, pr_url, missing_receipts,
     })
 }
 

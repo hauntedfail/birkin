@@ -69,6 +69,7 @@ architecture:
         - "src/review_closure.rs"
         - "src/static_check.rs"
         - "src/live.rs"
+        - "src/loop_contract.rs"
         - "src/model_sync.rs"
         - "src/drift.rs"
         - "src/falsify.rs"
@@ -111,6 +112,7 @@ architecture:
         - "src/cli.rs"
         - "src/falsify_cli.rs"
         - "src/hook_cli.rs"
+        - "src/loop_cli.rs"
         - "src/project_cli.rs"
         - "src/ops_cli.rs"
         - "src/workflow_cli.rs"
@@ -241,6 +243,7 @@ invariants:
         - "src/gc.rs"
         - "src/static_check.rs"
         - "src/live.rs"
+        - "src/loop_contract.rs"
         - "src/model_sync.rs"
         - "src/drift.rs"
       pattern: "\\bprintln!\\s*\\("
@@ -406,6 +409,19 @@ proofs:
         - BirkinSpec.typographyAdmitted_sound
         - BirkinSpec.evalTypography_admitted_eq
         - BirkinSpec.evalTypography_rejected_nonempty
+        - BirkinSpec.loopConverged_dirty_tree_false
+        - BirkinSpec.loopConverged_unverified_receipts_false
+        - BirkinSpec.loopConverged_missing_pr_false
+        - BirkinSpec.loopConverged_head_mismatch_false
+        - BirkinSpec.loopConverged_ci_failed_false
+        - BirkinSpec.loopConverged_ci_pending_false
+        - BirkinSpec.loopConverged_ci_zero_observed_false
+        - BirkinSpec.loopConverged_unresolved_reviews_false
+        - BirkinSpec.loopConverged_changes_requested_false
+        - BirkinSpec.loopConverged_rate_limited_false
+        - BirkinSpec.loopNextAction_done_iff
+        - BirkinSpec.evalLoop_admitted_eq
+        - BirkinSpec.evalLoop_rejected_nonempty
 
 workflow:
   enabled_contracts:

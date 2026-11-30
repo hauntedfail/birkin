@@ -301,6 +301,26 @@ def handleRequest (req : JVal) : Except String JVal := do
       bodyPaltCount := ← reqNat req "body_palt_count"
     }
     pure (verdictJson (evalTypography ev))
+  | "loop_admit" =>
+    let ev : LoopEvidence := {
+      cleanTree := ← reqBool req "clean_tree",
+      receiptsVerified := ← reqBool req "receipts_verified",
+      prExists := ← reqBool req "pr_exists",
+      prOpenOrMerged := ← reqBool req "pr_open_or_merged",
+      prHeadMatches := ← reqBool req "pr_head_matches",
+      requireCi := ← reqBool req "require_ci",
+      ciChecksObserved := ← reqNat req "ci_checks_observed",
+      ciPending := ← reqNat req "ci_pending",
+      ciFailed := ← reqNat req "ci_failed",
+      requireZeroUnresolved := ← reqBool req "require_zero_unresolved",
+      unresolvedReviews := ← reqNat req "unresolved_reviews",
+      changesRequested := ← reqNat req "changes_requested",
+      rateLimited := ← reqBool req "rate_limited",
+      allowRateLimited := ← reqBool req "allow_rate_limited"
+    }
+    pure (verdictJson (evalLoop ev) [
+      ("next_action", .str (loopNextActionWire (loopNextAction ev)))
+    ])
   | other =>
     .error s!"unknown kernel operation '{other}'"
 

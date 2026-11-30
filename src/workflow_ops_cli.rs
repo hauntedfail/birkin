@@ -2,8 +2,9 @@
 
 use crate::constants::{EXIT_PASS, EXIT_STATIC};
 use crate::delivery_contract::{
-    evaluate_delivery_commit, evaluate_delivery_complete, evaluate_delivery_push,
+    evaluate_delivery_commit, evaluate_delivery_complete_with_pr_lookup, evaluate_delivery_push,
 };
+use crate::loop_contract::query_github_pr_status_hybrid;
 use crate::lean_certify::{attach_attestation, CertificationOutcome};
 use crate::ops_contract::{
     certify_blocker, certify_cutover, verify_blocker_admission, verify_cutover_admission,
@@ -276,7 +277,9 @@ pub fn handle_delivery_verify(
     let eval = match action.trim() {
         "commit" => evaluate_delivery_commit(&repo_root, &spec, policy),
         "push" => evaluate_delivery_push(&repo_root, &spec, target_branches, policy),
-        "complete" => evaluate_delivery_complete(&repo_root, &spec, policy, !offline),
+        "complete" => evaluate_delivery_complete_with_pr_lookup(
+            &repo_root, &spec, policy, !offline, query_github_pr_status_hybrid,
+        ),
         other => {
             return emit_tool_error(
                 "delivery-verify",
