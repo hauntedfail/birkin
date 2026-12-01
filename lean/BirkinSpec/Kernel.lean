@@ -12,7 +12,7 @@ open BirkinSpec
 
 namespace BirkinSpec.Kernel
 
-def kernelVersion : String := "0.7.3"
+def kernelVersion : String := "0.7.4"
 def contractVersion : Nat := 1
 
 private def reqField (obj : JVal) (key : String) : Except String JVal :=
