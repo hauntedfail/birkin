@@ -360,7 +360,7 @@ fn hermes_plugin_subprocess_calls_enforce_utf8_encoding_for_multibyte_payloads()
     let plugin_path = tmp.path().join("birkin_plugin.py");
     fs::write(&plugin_path, &py).unwrap();
 
-    let driver = r#"
+    let driver = r##"
 import ast
 import importlib.util
 import sys
@@ -387,21 +387,49 @@ spec = importlib.util.spec_from_file_location("birkin_plugin_utf8_test", plugin_
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
-# Exercise on_pre_tool_call and on_pre_verify with Japanese UTF-8 payloads.
+# Exercise on_pre_tool_call with a Japanese UTF-8 payload that triggers a deterministic
+# pre-tool block so a swallowed exception or early return cannot silently pass.
 res_tool = mod.on_pre_tool_call(
     tool_name="terminal",
-    args={"command": "echo '日本語テスト完了'"},
+    args={"command": "echo '日本語テスト' && git archive HEAD | ssh prod 'tar -xf -'"},
     session_id="utf8-test",
 )
-assert res_tool is None, f"expected None for safe Japanese command, got {res_tool!r}"
+assert isinstance(res_tool, dict) and res_tool.get("action") == "block", (
+    f"expected deterministic block for unsafe deploy Japanese payload, got {res_tool!r}"
+)
+assert "valid UTF-8" not in res_tool.get("message", ""), (
+    f"unexpected UTF-8 stdin failure in pre_tool_call: {res_tool!r}"
+)
+assert "[birkin pre-tool] Blocked" in res_tool.get("message", ""), (
+    f"expected [birkin pre-tool] Blocked reason, got {res_tool!r}"
+)
+
+# Exercise on_pre_verify with a reachable Birkin repo root and Japanese final_response so
+# subprocess stdin carries non-ASCII text and produces an observable bounce without UTF-8 errors.
+repo_root = plugin_path.parent / "utf8_repo"
+(repo_root / ".birkin").mkdir(parents=True, exist_ok=True)
+(repo_root / ".birkin" / "config.yaml").write_text(
+    "version: 1\nproject:\n  name: utf8-demo\n  languages: [python]\n",
+    encoding="utf-8",
+)
+edited_file = repo_root / "app.py"
+edited_file.write_text("# 日本語\n", encoding="utf-8")
 
 res_verify = mod.on_pre_verify(
-    changed_paths=[],
-    draft="検証完了: 日本語のハンドオフ応答がUTF-8として正しく渡されることを確認しました。",
+    changed_paths=[str(edited_file)],
+    final_response="検証完了: 日本語のハンドオフ応答がUTF-8として正しく渡されることを確認しました。",
     attempt=1,
 )
-assert res_verify is None, f"expected None for Japanese pre_verify draft, got {res_verify!r}"
-"#;
+assert isinstance(res_verify, dict) and res_verify.get("action") == "continue", (
+    f"expected deterministic pre-verify bounce for unverified repo, got {res_verify!r}"
+)
+assert "valid UTF-8" not in res_verify.get("message", ""), (
+    f"unexpected UTF-8 stdin failure in pre_verify: {res_verify!r}"
+)
+assert "utf8_repo" in res_verify.get("message", ""), (
+    f"expected pre-complete output for utf8_repo, got {res_verify!r}"
+)
+"##;
 
     let python = if cfg!(windows) { "python" } else { "python3" };
     let out = Command::new(python)
