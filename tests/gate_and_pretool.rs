@@ -350,3 +350,70 @@ proofs:
         "expected F10 self-contained handoff contract in pre-complete bounce, got: {stderr}"
     );
 }
+
+#[test]
+fn hermes_plugin_subprocess_calls_enforce_utf8_encoding_for_multibyte_payloads() {
+    let bin = env!("CARGO_BIN_EXE_birkin");
+    let py = render_hermes_plugin_init_py(bin);
+
+    let tmp = TempDir::new().unwrap();
+    let plugin_path = tmp.path().join("birkin_plugin.py");
+    fs::write(&plugin_path, &py).unwrap();
+
+    let driver = r#"
+import ast
+import importlib.util
+import sys
+from pathlib import Path
+
+plugin_path = Path(sys.argv[1])
+src = plugin_path.read_text(encoding="utf-8")
+tree = ast.parse(src)
+
+runs = []
+for node in ast.walk(tree):
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess" and node.func.attr == "run":
+            kw = {k.arg: ast.literal_eval(k.value) for k in node.keywords if k.arg in ("text", "encoding", "errors")}
+            runs.append((node.lineno, kw))
+
+assert len(runs) == 5, f"expected 5 subprocess.run calls, got {runs}"
+for lineno, kw in runs:
+    assert kw.get("text") is True, f"line {lineno}: missing text=True ({kw})"
+    assert kw.get("encoding") == "utf-8", f"line {lineno}: missing encoding='utf-8' ({kw})"
+    assert kw.get("errors") == "replace", f"line {lineno}: missing errors='replace' ({kw})"
+
+spec = importlib.util.spec_from_file_location("birkin_plugin_utf8_test", plugin_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# Exercise on_pre_tool_call and on_pre_verify with Japanese UTF-8 payloads.
+res_tool = mod.on_pre_tool_call(
+    tool_name="terminal",
+    args={"command": "echo '日本語テスト完了'"},
+    session_id="utf8-test",
+)
+assert res_tool is None, f"expected None for safe Japanese command, got {res_tool!r}"
+
+res_verify = mod.on_pre_verify(
+    changed_paths=[],
+    draft="検証完了: 日本語のハンドオフ応答がUTF-8として正しく渡されることを確認しました。",
+    attempt=1,
+)
+assert res_verify is None, f"expected None for Japanese pre_verify draft, got {res_verify!r}"
+"#;
+
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let out = Command::new(python)
+        .current_dir(tmp.path())
+        .args(["-c", driver, &plugin_path.to_string_lossy()])
+        .env("PYTHONUTF8", "0")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "UTF-8 subprocess verification failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
