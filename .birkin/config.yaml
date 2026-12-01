@@ -58,6 +58,7 @@ architecture:
         - "src/loop_github.rs"
         - "src/prove_cache.rs"
         - "src/rust_ast_imports.rs"
+        - "src/script_guard.rs"
         - "src/surface_audit.rs"
         - "src/typography_audit.rs"
       allowed_dependencies:
@@ -140,6 +141,7 @@ architecture:
         - "src/review_closure.rs"
         - "src/constants.rs"
         - "src/gate_audit.rs"
+        - "src/script_guard.rs"
         - "src/surface_audit.rs"
         - "src/typography_audit.rs"
         - "src/glob.rs"
@@ -225,6 +227,7 @@ invariants:
         - "src/review_closure.rs"
         - "src/sensors.rs"
         - "src/gate_audit.rs"
+        - "src/script_guard.rs"
         - "src/surface_audit.rs"
         - "src/guides.rs"
         - "src/pre_tool_guard.rs"
@@ -440,6 +443,12 @@ proofs:
         - BirkinSpec.silentStreakNeedsNudge_below_rounds_false
         - BirkinSpec.silentStreakNeedsNudge_below_elapsed_false
         - BirkinSpec.silentStreakNeedsNudge_triggers_iff
+        - BirkinSpec.scriptHygieneAdmitted_non_ascii_false
+        - BirkinSpec.scriptHygieneAdmitted_debug_dryrun_false
+        - BirkinSpec.scriptHygieneAdmitted_unbounded_capability_false
+        - BirkinSpec.scriptHygieneAdmitted_unguarded_protected_reg_false
+        - BirkinSpec.scriptHygieneAdmitted_crammed_oneliner_false
+        - BirkinSpec.scriptHygieneAdmitted_sound
 
 workflow:
   enabled_contracts:

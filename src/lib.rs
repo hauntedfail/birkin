@@ -55,6 +55,7 @@ pub mod report;
 pub mod review_closure;
 pub mod rust_ast_imports;
 pub mod scope_contract;
+pub mod script_guard;
 pub mod semantic;
 pub mod sensors;
 pub mod stage_contract;
