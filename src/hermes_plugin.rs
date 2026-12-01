@@ -259,7 +259,7 @@ def on_pre_tool_call(tool_name: str = "", args: Any = None, **kwargs: Any) -> di
         if session_id:
             cmd.extend(["--session-id", session_id])
         proc = subprocess.run(
-            cmd, input=json.dumps(parsed, ensure_ascii=False), capture_output=True, text=True, timeout=5, check=False
+            cmd, input=json.dumps(parsed, ensure_ascii=False), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, check=False
         )
         if proc.returncode == 0:
             return None
@@ -287,7 +287,7 @@ def transform_tool_result(tool_name: str = "", args: Any = None, **kwargs: Any) 
             try:
                 proc = subprocess.run(
                     [birkin_bin, "hook", "post-edit", "--surface", "hermes-plugin", "--files", str(target)],
-                    capture_output=True, text=True, timeout=8, check=False,
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, check=False,
                 )
                 feedback = (proc.stderr or proc.stdout or "").strip()
                 if feedback:
@@ -333,7 +333,7 @@ def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, fina
         cwd_root = _find_birkin_repo_root(Path.cwd())
         if cwd_root is not None:
             try:
-                gs = subprocess.run(["git", "-C", str(cwd_root), "status", "--porcelain"], capture_output=True, text=True, timeout=3, check=False)
+                gs = subprocess.run(["git", "-C", str(cwd_root), "status", "--porcelain"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3, check=False)
                 if gs.returncode != 0:
                     failures.append(f"{{cwd_root.name}}: git status failed (exit {{gs.returncode}}); cannot confirm clean tree.")
                 elif gs.stdout.strip():
@@ -347,7 +347,7 @@ def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, fina
             cmd = [birkin_bin, "hook", "pre-complete", str(root), "--require", "check,verify", "--auto-proofs", "--attempt", str(attempt)]
             if draft.strip():
                 cmd.append("--response-stdin")
-            proc = subprocess.run(cmd, input=draft if draft.strip() else None, capture_output=True, text=True, timeout=25, check=False)
+            proc = subprocess.run(cmd, input=draft if draft.strip() else None, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25, check=False)
             if proc.returncode != 0:
                 msg = (proc.stderr or proc.stdout or "Missing Birkin verification receipts.").strip()
                 failures.append(f"{{root.name}}: {{msg}}")
@@ -357,7 +357,7 @@ def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, fina
             failures.append(f"{{root.name}}: Birkin pre-complete hook failed ({{exc}})")
     if not roots and not failures and draft.strip():
         try:
-            proc = subprocess.run([birkin_bin, "hook", "pre-complete", "--response-only", "--attempt", str(attempt), "--response-stdin"], input=draft, capture_output=True, text=True, timeout=10, check=False)
+            proc = subprocess.run([birkin_bin, "hook", "pre-complete", "--response-only", "--attempt", str(attempt), "--response-stdin"], input=draft, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False)
             if proc.returncode != 0:
                 failures.append((proc.stderr or proc.stdout or "Incomplete fragment-only handoff.").strip())
         except Exception:
