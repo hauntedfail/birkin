@@ -163,16 +163,23 @@ fn check_receipts(repo_root: &Path, spec: &ProjectSpec, require_clean: bool) -> 
     (res["status"] == "PASS", extract_missing(&res))
 }
 
+fn peel_to_commit_sha(repo_root: &Path, sha: &str) -> String {
+    run_git(repo_root, &["rev-parse", "--verify", &format!("{sha}^{{commit}}")])
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| sha.to_string())
+}
+
 fn check_commit_receipts(repo_root: &Path, spec: &ProjectSpec, shas: &[String]) -> (bool, Vec<String>) {
     let reqs = required_receipt_commands(spec);
     let mut missing = BTreeSet::new();
     let mut all_ok = !shas.is_empty();
     for sha in shas {
-        let res = verify_receipts_for_commit_sha(repo_root, spec, &reqs, sha);
+        let commit_sha = peel_to_commit_sha(repo_root, sha);
+        let res = verify_receipts_for_commit_sha(repo_root, spec, &reqs, &commit_sha);
         if res["status"] != "PASS" {
             all_ok = false;
             for m in extract_missing(&res) {
-                missing.insert(format!("{m}@{}", &sha[..sha.len().min(10)]));
+                missing.insert(format!("{m}@{}", &commit_sha[..commit_sha.len().min(10)]));
             }
         }
     }
@@ -344,14 +351,21 @@ pub fn evaluate_delivery_commit(
     })
 }
 
-/// Parse `(local_sha, target_branch)` updates from Git `pre-push` stdin lines.
+/// Parse `(local_sha, target_ref)` updates from Git `pre-push` stdin lines.
+/// Preserves branch names for `refs/heads/<name>` and full `refs/tags/<name>` for release tags.
 pub fn parse_pre_push_updates(stdin_text: &str) -> Vec<(String, String)> {
     stdin_text
         .lines()
         .filter_map(|line| {
             let cols: Vec<&str> = line.split_whitespace().collect();
-            let branch = cols.get(2)?.strip_prefix("refs/heads/")?;
-            (!branch.is_empty()).then(|| (cols[1].to_string(), branch.to_string()))
+            let remote_ref = *cols.get(2)?;
+            let target = if let Some(branch) = remote_ref.strip_prefix("refs/heads/") {
+                (!branch.is_empty()).then(|| branch.to_string())?
+            } else {
+                let tag = remote_ref.strip_prefix("refs/tags/")?;
+                (!tag.is_empty()).then(|| remote_ref.to_string())?
+            };
+            Some((cols[1].to_string(), target))
         })
         .collect()
 }
