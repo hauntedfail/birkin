@@ -195,6 +195,7 @@ fn diff_review_closure() {
                 verify_review_closure(&ReviewStateDocument {
                     canonical_review_items: items,
                     request_re_review: b(5),
+                    reviewer_identity: None,
                 })
                 .is_ok(),
             );

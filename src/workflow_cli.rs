@@ -16,15 +16,11 @@ use crate::project_models::{
     find_repo_root, find_spec_file, load_project_spec, ProjectFinding, ProjectSpec,
 };
 use crate::review_closure::verify_review_closure_checked;
-use crate::scope_contract::{collect_git_changed_paths, verify_task_scope_checked, PathAuthority};
-use crate::workflow_models::{
-    ActiveUnitRecord, AgentRole, ApprovalTier, DispatchManifest, ReviewStateDocument,
-};
-use crate::workflow_ops_cli::{
-    handle_blocker_verify, handle_cutover_verify, handle_delivery_verify, BlockerAction,
-    CutoverAction, DeliveryAction,
-};
+use crate::scope_contract::{check_declared_checkout_root, collect_git_changed_paths, verify_task_scope_checked, PathAuthority};
+use crate::workflow_models::{ActiveUnitRecord, AgentRole, ApprovalTier, DispatchManifest, ReviewStateDocument, REVIEW_CLOSURE_RECEIPT_COMMAND};
+use crate::workflow_ops_cli::{handle_blocker_verify, handle_cutover_verify, handle_delivery_verify, BlockerAction, CutoverAction, DeliveryAction};
 use crate::workflow_stage_cli::{handle_sawyer_verify, handle_stage_verify, StageVerifyArgs};
+use crate::workflow_unit_cli::{handle_unit_evaluate, UnitEvaluateArgs};
 use clap::{Args, Subcommand};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -118,6 +114,8 @@ pub enum UnitAction {
     /// Verify changed or staged files stay inside task allowed_paths and disjoint from active units
     #[command(name = "verify-scope")]
     VerifyScope(Box<UnitVerifyScopeArgs>),
+    /// Zero-trust worker evidence verification and anti-negative-loop convergence gate
+    Evaluate(Box<UnitEvaluateArgs>),
 }
 
 #[derive(Subcommand, Debug)]
@@ -130,12 +128,9 @@ pub enum StageAction {
 pub enum SawyerAction {
     /// Verify Sawyer Git context pack for preflight, staged, or post-push phase
     Verify {
-        #[arg(long)]
-        pack: PathBuf,
-        #[arg(long, default_value = "preflight")]
-        phase: String,
-        #[command(flatten)]
-        common: WorkflowRepoArgs,
+        #[arg(long)] pack: PathBuf,
+        #[arg(long, default_value = "preflight")] phase: String,
+        #[command(flatten)] common: WorkflowRepoArgs,
     },
 }
 
@@ -145,8 +140,8 @@ pub enum ReviewClosureAction {
     Verify {
         /// Path to review-state.json
         state: PathBuf,
-        #[command(flatten)]
-        common: WorkflowRepoArgs,
+        #[arg(long = "reviewer-identity")] reviewer_identity: Option<String>,
+        #[command(flatten)] common: WorkflowRepoArgs,
     },
 }
 
@@ -255,9 +250,10 @@ pub fn dispatch_workflow(cmd: WorkflowCommand) -> i32 {
         WorkflowCommand::Plan { action: PlanAction::Verify { plan, common } } => handle_plan_verify(&plan, &common),
         WorkflowCommand::Unit { action: UnitAction::Admit(args) } => handle_unit_admit(*args),
         WorkflowCommand::Unit { action: UnitAction::VerifyScope(args) } => handle_unit_verify_scope(*args),
+        WorkflowCommand::Unit { action: UnitAction::Evaluate(args) } => handle_unit_evaluate(*args),
         WorkflowCommand::Stage { action: StageAction::Verify(args) } => handle_stage_verify(*args),
         WorkflowCommand::Sawyer { action: SawyerAction::Verify { pack, phase, common } } => handle_sawyer_verify(&pack, &phase, &common),
-        WorkflowCommand::ReviewClosure { action: ReviewClosureAction::Verify { state, common } } => handle_review_closure_verify(&state, &common),
+        WorkflowCommand::ReviewClosure { action: ReviewClosureAction::Verify { state, reviewer_identity, common } } => handle_review_closure_verify(&state, reviewer_identity.as_deref(), &common),
         WorkflowCommand::Blocker { action: BlockerAction::Verify { evidence, common } } => handle_blocker_verify(&evidence, &common),
         WorkflowCommand::Cutover { action: CutoverAction::Verify { evidence, common } } => handle_cutover_verify(&evidence, &common),
         WorkflowCommand::Delivery { action: DeliveryAction::Verify { action, target_branches, policy, offline, common } } => handle_delivery_verify(&action, &target_branches, policy.as_deref(), offline, &common),
@@ -393,6 +389,13 @@ fn handle_unit_admit(args: UnitAdmitArgs) -> i32 {
     meta.insert("task".into(), json!(args.task));
     meta.insert("role".into(), json!(role.as_str()));
     meta.insert("tier".into(), json!(tier.as_str()));
+    let wid = match (manifest.runtime.as_deref(), manifest.model.as_deref()) {
+        (Some(r), Some(m)) if !r.trim().is_empty() && !m.trim().is_empty() => Some(format!("{}:{}", r.trim(), m.trim())),
+        (Some(r), _) if !r.trim().is_empty() => Some(r.trim().to_string()),
+        (_, Some(m)) if !m.trim().is_empty() => Some(m.trim().to_string()),
+        _ => None,
+    };
+    if let Some(wid) = wid { meta.insert("worker_identity".into(), json!(wid)); }
     meta.insert("admitted".into(), json!(admitted));
     meta.insert("plan_admitted".into(), json!(plan_admitted));
     meta.insert("authority_admitted".into(), json!(authority_admitted));
@@ -485,17 +488,9 @@ fn handle_unit_verify_scope(args: UnitVerifyScopeArgs) -> i32 {
         Ok(v) => v,
         Err(e) => return emit_tool_error("unit-verify-scope", &e, args.as_json),
     };
-    if let Some(ref declared_root) = task.checkout_root {
-        let declared_canon = fs::canonicalize(declared_root).ok();
-        let actual_canon = fs::canonicalize(&repo_root).ok();
-        if declared_canon.is_none() || declared_canon != actual_canon {
-            outcome.admitted = false;
-            outcome.findings.push(workflow_finding(
-                "SCOPE_CHECKOUT_ROOT_MISMATCH", Some(declared_root.clone()),
-                format!("Task '{}' declares checkout_root '{declared_root}', which does not match '{}'.", args.task, repo_root.display()),
-                "Run scope verification against the task's declared checkout_root.",
-            ));
-        }
+    if let Some(finding) = check_declared_checkout_root(&repo_root, task) {
+        outcome.admitted = false;
+        outcome.findings.push(finding);
     }
     let cert = match maybe_certify(args.certify, args.emit_proof.as_deref(), CertObligation::Scope(scope_kreq)) {
         Ok(c) => c,
@@ -536,7 +531,7 @@ fn handle_unit_verify_scope(args: UnitVerifyScopeArgs) -> i32 {
     exit_code
 }
 
-fn handle_review_closure_verify(state_path: &Path, common: &WorkflowRepoArgs) -> i32 {
+fn handle_review_closure_verify(state_path: &Path, cli_reviewer: Option<&str>, common: &WorkflowRepoArgs) -> i32 {
     let t0 = Instant::now();
     let (repo_root, spec, _) = match load_workflow_repo(&common.repo, common.spec.as_deref()) {
         Ok(v) => v,
@@ -571,9 +566,12 @@ fn handle_review_closure_verify(state_path: &Path, common: &WorkflowRepoArgs) ->
     meta.insert("state_file".into(), json!(state_str));
     meta.insert("item_count".into(), json!(doc.canonical_review_items.len()));
     meta.insert("request_re_review".into(), json!(doc.request_re_review));
+    if let Some(id) = cli_reviewer.or(doc.reviewer_identity.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
+        meta.insert("reviewer_identity".into(), json!(id));
+    }
     meta.insert("closed".into(), json!(closed));
     let mut report = json!({
-        "command": "review-closure-verify", "project": spec.project.name, "repo": repo_root.to_string_lossy(),
+        "command": REVIEW_CLOSURE_RECEIPT_COMMAND, "project": spec.project.name, "repo": repo_root.to_string_lossy(),
         "state_file": state_str, "item_count": doc.canonical_review_items.len(),
         "request_re_review": doc.request_re_review, "status": if closed { "PASS" } else { "FAIL" },
         "exit_code": exit_code, "duration_ms": dur_ms as u64, "closed": closed, "error": error,
@@ -581,7 +579,7 @@ fn handle_review_closure_verify(state_path: &Path, common: &WorkflowRepoArgs) ->
     });
     attach_attestation(&mut meta, &mut report, cert.as_ref());
     let (receipt_sha, receipt_error) = record_workflow_receipt(
-        &repo_root, &spec, "review-closure-verify", &common.surface, common.no_receipt,
+        &repo_root, &spec, REVIEW_CLOSURE_RECEIPT_COMMAND, &common.surface, common.no_receipt,
         exit_code, dur_ms, &findings, std::slice::from_ref(&state_str), meta,
     );
     report["receipt_sha256"] = json!(receipt_sha);

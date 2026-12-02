@@ -15,6 +15,7 @@ import BirkinSpec.ReviewClosure
 import BirkinSpec.OpsAdmission
 import BirkinSpec.DeliveryWorkflow
 import BirkinSpec.LoopConvergence
+import BirkinSpec.UnitConvergence
 import BirkinSpec.TypographyContract
 
 namespace BirkinSpec
@@ -459,6 +460,65 @@ theorem evalLoop_admitted_eq (ev : LoopEvidence) :
 theorem evalLoop_rejected_nonempty {ev : LoopEvidence} (h : loopConverged ev = false) :
     (evalLoop ev).reasons ≠ [] := by
   unfold evalLoop
+  rw [h]
+  exact finalizeVerdict_rejected_nonempty _ _
+
+/-! ## 10. Zero-Trust Unit Convergence Loop Diagnostics -/
+
+def evalUnitConvergence (ev : UnitEvalEvidence) : Verdict :=
+  let ok := unitAccepted ev
+  let reasons :=
+    (if !ev.evidenceBoundToTree then
+      ["[UNIT_TREE_UNBOUND] Worker claimed tree digest does not match live working tree digest (stale or tampered evidence)."]
+     else [])
+    ++ (if !ev.definitionsDisclosed then
+      ["[UNIT_DEFINITIONS_UNDISCLOSED] Verification checks must disclose explicit id, kind, command, pass_condition, and boundary."]
+     else [])
+    ++ (if !ev.checksReplayedByOrchestrator then
+      ["[UNIT_CHECKS_NOT_REPLAYED] Orchestrator did not independently replay declared checks or verify tree-bound Birkin receipts; worker self-reports are never trusted."]
+     else [])
+    ++ (if !ev.workerClaimsMatchObserved then
+      ["[UNIT_CLAIM_MISMATCH] Worker claimed check outcome contradicts independent orchestrator observation."]
+     else [])
+    ++ (if !ev.scopeVerified then
+      ["[UNIT_SCOPE_VIOLATION] Live changed paths failed independent allowed_paths/forbidden_paths/overlap scope verification."]
+     else [])
+    ++ (if !ev.mutationClean then
+      ["[UNIT_MUTATION_DIRTY] Partial or failed file mutation detected (failed_edits > 0 or baseline regression)."]
+     else [])
+    ++ (if ev.infraFailure then
+      ["[UNIT_INFRA_FAILURE] Attempt hit external infrastructure failure (rate limit/timeout/auth); backoff instead of blind code retry."]
+     else [])
+    ++ (if ev.checkSetChanged then
+      ["[UNIT_CHECK_SET_CHANGED] Disclosed verification check set changed compared to the prior attempt without explicit authorization; progress cannot be inferred across non-equivalent check sets."]
+     else [])
+    ++ (if ev.observedCheckCount == 0 then
+      ["[UNIT_ZERO_CHECKS] Zero verification checks were independently observed; cannot accept without executable evidence."]
+     else [])
+    ++ (if ev.failedCheckCount > 0 then
+      [s!"[UNIT_CHECKS_FAILED] {ev.failedCheckCount} independently observed check(s) failed."]
+     else [])
+    ++ (if ev.attempt == 0 || ev.maxAttempts == 0 || ev.attempt > ev.maxAttempts then
+      [s!"[UNIT_ATTEMPT_BUDGET] Attempt {ev.attempt} is outside allowed bound 1..={ev.maxAttempts}."]
+     else [])
+    ++ (if ev.independentReviewRequired && !ev.independentReviewPassed then
+      ["[UNIT_REVIEW_REQUIRED] Independent review is required for this unit and has not passed."]
+     else [])
+    ++ (if !ok && ev.repeatedFailureSignature then
+      ["[UNIT_REPEATED_FAILURE_SIGNATURE] Current failure signature matches a prior attempt; blind retry is forbidden."]
+     else [])
+    ++ (if !ok && unitStalled ev then
+      [s!"[UNIT_PROGRESS_STALLED] Failed check count did not strictly decrease (prev={ev.prevFailedCheckCount}, current={ev.failedCheckCount}); diagnostic pivot or stop required."]
+     else [])
+  finalizeVerdict ok reasons "Unit evaluation failed BirkinSpec.unitAccepted"
+
+theorem evalUnitConvergence_admitted_eq (ev : UnitEvalEvidence) :
+    (evalUnitConvergence ev).admitted = unitAccepted ev :=
+  finalizeVerdict_admitted _ _ _
+
+theorem evalUnitConvergence_rejected_nonempty {ev : UnitEvalEvidence} (h : unitAccepted ev = false) :
+    (evalUnitConvergence ev).reasons ≠ [] := by
+  unfold evalUnitConvergence
   rw [h]
   exact finalizeVerdict_rejected_nonempty _ _
 

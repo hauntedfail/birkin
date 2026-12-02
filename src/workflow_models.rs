@@ -383,12 +383,16 @@ pub struct CanonicalReviewItemSpec {
     pub fix_verified: bool,
 }
 
+pub const REVIEW_CLOSURE_RECEIPT_COMMAND: &str = "review-closure-verify";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ReviewStateDocument {
     #[serde(alias = "canonicalReviewItems")]
     pub canonical_review_items: Vec<CanonicalReviewItemSpec>,
     #[serde(default)]
     pub request_re_review: bool,
+    #[serde(default)]
+    pub reviewer_identity: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
