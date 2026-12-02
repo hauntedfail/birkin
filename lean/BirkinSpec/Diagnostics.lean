@@ -489,6 +489,9 @@ def evalUnitConvergence (ev : UnitEvalEvidence) : Verdict :=
     ++ (if ev.infraFailure then
       ["[UNIT_INFRA_FAILURE] Attempt hit external infrastructure failure (rate limit/timeout/auth); backoff instead of blind code retry."]
      else [])
+    ++ (if ev.checkSetChanged then
+      ["[UNIT_CHECK_SET_CHANGED] Disclosed verification check set changed compared to the prior attempt without explicit authorization; progress cannot be inferred across non-equivalent check sets."]
+     else [])
     ++ (if ev.observedCheckCount == 0 then
       ["[UNIT_ZERO_CHECKS] Zero verification checks were independently observed; cannot accept without executable evidence."]
      else [])

@@ -5,14 +5,14 @@ use crate::constants::{EXIT_PASS, EXIT_STATIC};
 use crate::lean_certify::{attach_attestation, CertificationOutcome};
 use crate::plan_contract::load_plan_document;
 use crate::unit_convergence::{
-    certify_unit_convergence, evaluate_unit_convergence, ChecksManifest, UnitEvaluateOptions,
-    WorkerHandoffDocument,
+    certify_unit_convergence, evaluate_unit_convergence, resolve_certified_verdict,
+    ChecksManifest, UnitEvaluateOptions, WorkerHandoffDocument,
 };
 use crate::workflow_cli::{
     emit_output, emit_tool_error, format_findings, load_workflow_repo, record_workflow_receipt,
     workflow_finding, WorkflowRepoArgs,
 };
-use crate::workflow_models::ActiveUnitRecord;
+use crate::workflow_models::{ActiveUnitRecord, REVIEW_CLOSURE_RECEIPT_COMMAND};
 use clap::Args;
 use serde_json::{json, Map};
 use std::fs;
@@ -33,34 +33,40 @@ pub struct UnitEvaluateArgs {
     /// Optional explicit check definitions manifest JSON (id, kind, command, pass_condition, boundary)
     #[arg(long)]
     pub checks: Option<PathBuf>,
-    /// Optional orchestrator-owned attempt history JSONL file (read + appended by Birkin)
+    /// Optional orchestrator-owned attempt history JSONL path (defaults to ~/.birkin/ledger/unit-history/<repo-slug>.jsonl)
     #[arg(long)]
     pub history: Option<PathBuf>,
     /// Optional active units JSON file for concurrent write-disjointness checks
     #[arg(long)]
     pub active_units: Option<PathBuf>,
-    /// Check staged changes instead of full working tree diff
+    /// Require staged changes to match full working tree (fails closed if unstaged/untracked changes exist)
     #[arg(long)]
     pub staged: bool,
-    /// Optional explicit changed paths override
+    /// Optional additional diagnostic paths to verify alongside full Git working-tree discovery
     #[arg(long = "path")]
     pub paths: Vec<String>,
-    /// Skip live command replay (fails closed unless --required-receipt commands are verified in ledger for current tree)
+    /// Skip live command replay (requires per-check receipt_command backed by verified ledger receipts)
     #[arg(long = "no-replay")]
     pub no_replay: bool,
-    /// Required receipt command(s) when using --no-replay (e.g. check, verify)
+    /// Additional required receipt command(s) when using --no-replay
     #[arg(long = "required-receipt")]
     pub required_receipts: Vec<String>,
     /// Hard attempt budget before forcing stop_escalate (default: 3)
     #[arg(long = "max-attempts", default_value_t = 3)]
     pub max_attempts: usize,
-    /// Require an independent review receipt bound to the live tree digest
+    /// Require an independent review receipt bound to the live tree digest with distinct trusted identities
     #[arg(long = "require-review")]
     pub require_review: bool,
-    /// Receipt command name required for independent review (default: review-closure)
-    #[arg(long = "review-receipt", default_value = "review-closure")]
+    /// Receipt command name required for independent review (defaults to review-closure-verify)
+    #[arg(long = "review-receipt", default_value = REVIEW_CLOSURE_RECEIPT_COMMAND)]
     pub review_receipt: String,
-    /// Evaluate without appending to --history
+    /// Orchestrator-supplied trusted worker identity for independent review checks (falls back to unit-admit receipt)
+    #[arg(long = "worker-identity")]
+    pub worker_identity: Option<String>,
+    /// Explicitly authorize a changed verification check set across attempts (never resets attempt budget)
+    #[arg(long = "allow-check-set-change")]
+    pub allow_check_set_change: bool,
+    /// Evaluate without appending to history
     #[arg(long = "no-record-history")]
     pub no_record_history: bool,
     #[command(flatten)]
@@ -163,6 +169,8 @@ pub fn handle_unit_evaluate(args: UnitEvaluateArgs) -> i32 {
         max_attempts: args.max_attempts,
         require_review: args.require_review,
         review_receipt_command: args.review_receipt.clone(),
+        worker_identity: args.worker_identity.clone(),
+        allow_check_set_change: args.allow_check_set_change,
         record_history: !args.no_record_history,
     };
 
@@ -193,9 +201,26 @@ pub fn handle_unit_evaluate(args: UnitEvaluateArgs) -> i32 {
             None
         };
 
-    let admitted = outcome.kernel_verdict.verdict.admitted
-        && cert.as_ref().is_none_or(|c| c.certified);
+    let kernel_next_action = outcome.kernel_verdict.next_action.clone();
+    let (admitted, final_next_action, cert_reason) = resolve_certified_verdict(
+        outcome.kernel_verdict.verdict.admitted,
+        &kernel_next_action,
+        outcome.kernel_request.attempt,
+        outcome.kernel_request.max_attempts,
+        cert.as_ref(),
+    );
+
+    let history_path_str = outcome
+        .history_commit
+        .history_path()
+        .to_string_lossy()
+        .into_owned();
+    if let Err(e) = outcome.history_commit.commit(admitted, &final_next_action) {
+        return emit_tool_error("unit-evaluate", &e, args.common.as_json);
+    }
+
     let handoff_str = args.handoff.to_string_lossy().into_owned();
+    let mut reasons = outcome.kernel_verdict.verdict.reasons.clone();
     let mut findings = Vec::new();
     for reason in &outcome.kernel_verdict.verdict.reasons {
         findings.push(workflow_finding(
@@ -205,15 +230,27 @@ pub fn handle_unit_evaluate(args: UnitEvaluateArgs) -> i32 {
             "Follow next_action (pivot_diagnose on stall/repeat/claim mismatch, backoff_infra on infra failure, or stop_escalate when budget is exhausted).",
         ));
     }
+    if let Some(msg) = cert_reason {
+        reasons.push(msg.clone());
+        findings.push(workflow_finding(
+            "UNIT_CERTIFICATION_FAILED",
+            Some(handoff_str.clone()),
+            msg,
+            "Inspect Lean 4 certificate output and #print axioms audit before retrying admission.",
+        ));
+    }
+
     let exit_code = if admitted { EXIT_PASS } else { EXIT_STATIC };
     let dur_ms = t0.elapsed().as_millis();
     let mut meta = Map::new();
     meta.insert("task".into(), json!(args.task));
     meta.insert("attempt".into(), json!(outcome.kernel_request.attempt));
     meta.insert("max_attempts".into(), json!(outcome.kernel_request.max_attempts));
-    meta.insert("next_action".into(), json!(outcome.kernel_verdict.next_action));
+    meta.insert("next_action".into(), json!(final_next_action));
+    meta.insert("kernel_next_action".into(), json!(kernel_next_action));
     meta.insert("stalled".into(), json!(outcome.kernel_verdict.stalled));
     meta.insert("admitted".into(), json!(admitted));
+    meta.insert("check_set_sha256".into(), json!(outcome.check_set_sha256));
     meta.insert("failure_signature".into(), json!(outcome.failure_signature));
 
     let mut report = json!({
@@ -225,20 +262,26 @@ pub fn handle_unit_evaluate(args: UnitEvaluateArgs) -> i32 {
         "exit_code": exit_code,
         "duration_ms": dur_ms as u64,
         "admitted": admitted,
-        "next_action": outcome.kernel_verdict.next_action,
+        "next_action": final_next_action,
+        "kernel_next_action": kernel_next_action,
         "stalled": outcome.kernel_verdict.stalled,
         "attempt": outcome.kernel_request.attempt,
         "max_attempts": outcome.kernel_request.max_attempts,
-        "reasons": outcome.kernel_verdict.verdict.reasons,
+        "history_path": history_path_str,
+        "check_set_sha256": outcome.check_set_sha256,
+        "reasons": reasons,
         "proof_definition": outcome.proof_definition,
         "independent_observations": {
             "live_tree_digest": outcome.live_tree_digest,
+            "post_replay_tree_digest": outcome.post_replay_tree_digest,
             "worker_claimed_tree_digest": handoff.claimed_tree_digest,
             "observed_changed_files": outcome.observed_changed_files,
             "scope_findings": outcome.scope_findings,
             "replayed_checks": outcome.replayed_checks,
             "claim_mismatches": outcome.claim_mismatches,
             "failure_signature": outcome.failure_signature,
+            "trusted_worker_identity": outcome.trusted_worker_identity,
+            "trusted_reviewer_identity": outcome.trusted_reviewer_identity,
         },
         "kernel_request": outcome.kernel_request,
         "findings": findings,
@@ -266,7 +309,7 @@ pub fn handle_unit_evaluate(args: UnitEvaluateArgs) -> i32 {
         outcome.kernel_request.attempt,
         outcome.kernel_request.max_attempts,
         if admitted { "PASS" } else { "FAIL" },
-        outcome.kernel_verdict.next_action,
+        final_next_action,
         outcome.kernel_verdict.stalled,
         outcome.claim_mismatches.len(),
     )];

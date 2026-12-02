@@ -49,6 +49,7 @@ structure UnitEvalEvidence where
   maxAttempts                  : Nat
   hasPrevAttempt               : Bool
   prevFailedCheckCount         : Nat
+  checkSetChanged              : Bool
   repeatedFailureSignature     : Bool
   strategyPivoted              : Bool
   independentReviewRequired    : Bool
@@ -63,6 +64,7 @@ def unitAccepted (ev : UnitEvalEvidence) : Bool :=
   && ev.scopeVerified
   && ev.mutationClean
   && !ev.infraFailure
+  && !ev.checkSetChanged
   && decide (0 < ev.observedCheckCount)
   && (ev.failedCheckCount == 0)
   && decide (0 < ev.attempt)
@@ -70,7 +72,7 @@ def unitAccepted (ev : UnitEvalEvidence) : Bool :=
   && (!ev.independentReviewRequired || ev.independentReviewPassed)
 
 def unitStalled (ev : UnitEvalEvidence) : Bool :=
-  ev.hasPrevAttempt && decide (ev.prevFailedCheckCount ≤ ev.failedCheckCount)
+  ev.hasPrevAttempt && !ev.checkSetChanged && decide (ev.prevFailedCheckCount ≤ ev.failedCheckCount)
 
 def unitNextAction (ev : UnitEvalEvidence) : UnitNextAction :=
   if unitAccepted ev then
@@ -81,7 +83,7 @@ def unitNextAction (ev : UnitEvalEvidence) : UnitNextAction :=
     .backoffInfra
   else if !ev.evidenceBoundToTree || !ev.definitionsDisclosed || !ev.checksReplayedByOrchestrator then
     if ev.strategyPivoted then .stopEscalate else .pivotDiagnose
-  else if !ev.workerClaimsMatchObserved || !ev.scopeVerified || !ev.mutationClean then
+  else if !ev.workerClaimsMatchObserved || !ev.scopeVerified || !ev.mutationClean || ev.checkSetChanged then
     if ev.strategyPivoted then .stopEscalate else .pivotDiagnose
   else if ev.repeatedFailureSignature || unitStalled ev then
     if ev.strategyPivoted then .stopEscalate else .pivotDiagnose
@@ -200,17 +202,43 @@ theorem unitNextAction_stall_no_blind_retry (ev : UnitEvalEvidence)
     (hprev : ev.hasPrevAttempt = true)
     (hst : ev.prevFailedCheckCount ≤ ev.failedCheckCount) :
     unitNextAction ev ≠ .retryTargeted := by
-  have hstBool : unitStalled ev = true := by
-    simp [unitStalled, hprev, hst]
+  cases hcs : ev.checkSetChanged
+  · have hstBool : unitStalled ev = true := by
+      simp [unitStalled, hprev, hcs, hst]
+    unfold unitNextAction
+    simp only [hacc, hinf, hstBool, Bool.false_eq_true, ↓reduceIte, Bool.or_true]
+    split
+    · decide
+    · split
+      · split <;> decide
+      · split
+        · split <;> decide
+        · split <;> decide
+  · unfold unitNextAction
+    simp only [hacc, hinf, hcs, Bool.false_eq_true, ↓reduceIte, Bool.or_true]
+    split
+    · decide
+    · split
+      · split <;> decide
+      · split <;> decide
+
+theorem unitAccepted_check_set_changed_false (ev : UnitEvalEvidence)
+    (h : ev.checkSetChanged = true) :
+    unitAccepted ev = false := by
+  simp [unitAccepted, h]
+
+theorem unitNextAction_check_set_changed_no_blind_retry (ev : UnitEvalEvidence)
+    (hacc : unitAccepted ev = false)
+    (hinf : ev.infraFailure = false)
+    (hcs : ev.checkSetChanged = true) :
+    unitNextAction ev ≠ .retryTargeted := by
   unfold unitNextAction
-  simp only [hacc, hinf, hstBool, Bool.false_eq_true, ↓reduceIte, Bool.or_true]
+  simp only [hacc, hinf, hcs, Bool.false_eq_true, ↓reduceIte, Bool.or_true]
   split
   · decide
   · split
     · split <;> decide
-    · split
-      · split <;> decide
-      · split <;> decide
+    · split <;> decide
 
 theorem unitNextAction_claim_mismatch_no_blind_retry (ev : UnitEvalEvidence)
     (hacc : unitAccepted ev = false)

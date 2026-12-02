@@ -1,8 +1,43 @@
-//! Pure data models and disclosed proof-definition helpers for zero-trust
-//! worker evidence verification (`birkin unit evaluate`).
+//! Pure data models, pass-condition parser, and disclosed proof-definition helpers
+//! for zero-trust worker evidence verification (`birkin unit evaluate`).
 
+use crate::workflow_models::PlanTaskSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+/// Default per-check execution timeout when a CheckDefinition omits `timeout_seconds`.
+pub const DEFAULT_CHECK_TIMEOUT_SECS: u64 = 300;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupportedPassCondition {
+    ExitCodeEq(i32),
+}
+
+impl SupportedPassCondition {
+    pub fn evaluate(self, observed_exit_code: i32) -> bool {
+        match self {
+            Self::ExitCodeEq(expected) => observed_exit_code == expected,
+        }
+    }
+}
+
+/// Strictly parse executable pass conditions enforced by the evaluator.
+/// Rejects arbitrary prose conditions that cannot be mechanically checked.
+pub fn parse_pass_condition(raw: &str) -> Result<SupportedPassCondition, String> {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("exit_code") {
+        let rest = rest.trim();
+        if let Some(rhs) = rest.strip_prefix("==") {
+            let code = rhs.trim().parse::<i32>().map_err(|_| {
+                format!("Unsupported pass_condition '{trimmed}': expected integer after 'exit_code =='")
+            })?;
+            return Ok(SupportedPassCondition::ExitCodeEq(code));
+        }
+    }
+    Err(format!(
+        "Unsupported pass_condition '{trimmed}': evaluator enforces exact 'exit_code == <int>' only"
+    ))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +89,8 @@ pub struct CheckDefinition {
     pub boundary: String,
     #[serde(default)]
     pub timeout_seconds: Option<u64>,
+    #[serde(default)]
+    pub receipt_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -73,6 +110,8 @@ pub struct ReplayedCheckResult {
     pub worker_claimed_exit_code: Option<i32>,
     pub passed: bool,
     pub claim_matched: bool,
+    #[serde(default)]
+    pub timed_out: bool,
     pub output_sha256: String,
     pub duration_ms: u64,
 }
@@ -82,6 +121,8 @@ pub struct AttemptRecord {
     pub task_id: String,
     pub attempt: usize,
     pub tree_digest: Option<String>,
+    #[serde(default)]
+    pub check_set_sha256: Option<String>,
     pub observed_check_count: usize,
     pub failed_check_count: usize,
     pub failure_signature: Option<String>,
@@ -105,21 +146,55 @@ pub struct KernelUnitConvergenceRequest {
     pub max_attempts: usize,
     pub has_prev_attempt: bool,
     pub prev_failed_check_count: usize,
+    pub check_set_changed: bool,
     pub repeated_failure_signature: bool,
     pub strategy_pivoted: bool,
     pub independent_review_required: bool,
     pub independent_review_passed: bool,
 }
 
-pub fn definitions_are_disclosed(defs: &[CheckDefinition]) -> bool {
-    !defs.is_empty()
-        && defs.iter().all(|d| {
-            !d.id.trim().is_empty()
-                && !d.kind.trim().is_empty()
-                && !d.command.trim().is_empty()
-                && !d.pass_condition.trim().is_empty()
-                && !d.boundary.trim().is_empty()
+pub fn derive_checks_from_task(task: &PlanTaskSpec) -> Vec<CheckDefinition> {
+    task.verification
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, raw)| {
+            let cmd = raw.method.trim();
+            if cmd.is_empty() {
+                None
+            } else {
+                Some(CheckDefinition {
+                    id: format!("verify-{}", idx + 1),
+                    kind: "measured_command".to_string(),
+                    command: cmd.to_string(),
+                    pass_condition: raw.expected.trim().to_string(),
+                    boundary: format!(
+                        "Measured shell command exit status on live working tree (default timeout={}s); proves pass_condition held on current snapshot, does not formally prove absence of untested edge cases.",
+                        DEFAULT_CHECK_TIMEOUT_SECS
+                    ),
+                    timeout_seconds: None,
+                    receipt_command: None,
+                })
+            }
         })
+        .collect()
+}
+
+pub fn definitions_are_disclosed(defs: &[CheckDefinition]) -> bool {
+    if defs.is_empty() {
+        return false;
+    }
+    let mut seen_ids = std::collections::BTreeSet::new();
+    defs.iter().all(|d| {
+        let id = d.id.trim();
+        !id.is_empty()
+            && seen_ids.insert(id)
+            && !d.kind.trim().is_empty()
+            && !d.command.trim().is_empty()
+            && !d.pass_condition.trim().is_empty()
+            && parse_pass_condition(&d.pass_condition).is_ok()
+            && !d.boundary.trim().is_empty()
+            && d.timeout_seconds != Some(0)
+    })
 }
 
 pub fn build_proof_definition(defs: &[CheckDefinition]) -> Value {
@@ -134,6 +209,7 @@ pub fn build_proof_definition(defs: &[CheckDefinition]) -> Value {
             "unitAccepted_scope_violation_false",
             "unitAccepted_dirty_mutation_false",
             "unitAccepted_infra_failure_false",
+            "unitAccepted_check_set_changed_false",
             "unitAccepted_zero_checks_false",
             "unitAccepted_failed_checks_false",
             "unitAccepted_budget_exceeded_false",
@@ -142,12 +218,15 @@ pub fn build_proof_definition(defs: &[CheckDefinition]) -> Value {
             "unitNextAction_budget_exhausted_stops",
             "unitNextAction_repeated_sig_no_blind_retry",
             "unitNextAction_stall_no_blind_retry",
+            "unitNextAction_check_set_changed_no_blind_retry",
             "unitNextAction_claim_mismatch_no_blind_retry"
         ],
+        "default_check_timeout_seconds": DEFAULT_CHECK_TIMEOUT_SECS,
+        "enforced_pass_condition_grammar": "exit_code == <int>",
         "checks_definition": defs,
         "formal_vs_measured_boundary": {
-            "formally_proved_in_lean4": "Zero-trust admission soundness, termination at max_attempts, prohibition of blind retry on repeated failure signatures, stalls, or worker claim mismatches, and equivalence of accept action with unitAccepted.",
-            "empirically_measured_by_birkin": "Live Git tree digest, changed-file scope containment, replayed check command exit codes and output SHA-256 digests, and hash-chained receipt ledger verification.",
+            "formally_proved_in_lean4": "Zero-trust admission soundness, termination at max_attempts, prohibition of blind retry on repeated failure signatures, stalls, unauthorized check-set changes, or worker claim mismatches, and equivalence of accept action with unitAccepted.",
+            "empirically_measured_by_birkin": "Live Git tree digest (pre- and post-replay), full working-tree changed-file scope containment, declared checkout_root verification, timeout-bounded replayed check exit codes and output SHA-256 digests, and hash-chained receipt ledger verification.",
             "not_proved": "Absence of semantic defects outside the declared verification commands and independent review scope."
         }
     })

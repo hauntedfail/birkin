@@ -94,6 +94,7 @@ architecture:
         - "src/sensors.rs"
         - "src/semantic.rs"
         - "src/unit_convergence.rs"
+        - "src/unit_runner.rs"
         - "src/verify.rs"
       allowed_dependencies:
         - core
@@ -153,6 +154,7 @@ architecture:
         - "src/proof_models.rs"
         - "src/unit_models.rs"
         - "src/unit_convergence.rs"
+        - "src/unit_runner.rs"
         - "src/workflow_models.rs"
         - "src/imports_parser.rs"
         - "src/rust_ast_imports.rs"

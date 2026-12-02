@@ -24,6 +24,12 @@ pub fn default_ledger_dir() -> PathBuf {
     home_dir().join(".birkin").join("ledger")
 }
 
+pub fn default_unit_history_path(repo_root: &Path) -> PathBuf {
+    default_ledger_dir()
+        .join("unit-history")
+        .join(format!("{}.jsonl", repo_slug(repo_root)))
+}
+
 pub fn repo_slug(repo_root: &Path) -> String {
     let resolved = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
     let resolved_str = resolved.to_string_lossy();

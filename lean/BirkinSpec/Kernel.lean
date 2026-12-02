@@ -337,6 +337,7 @@ def handleRequest (req : JVal) : Except String JVal := do
       maxAttempts := ← reqNat req "max_attempts",
       hasPrevAttempt := ← reqBool req "has_prev_attempt",
       prevFailedCheckCount := ← reqNat req "prev_failed_check_count",
+      checkSetChanged := ← reqBool req "check_set_changed",
       repeatedFailureSignature := ← reqBool req "repeated_failure_signature",
       strategyPivoted := ← reqBool req "strategy_pivoted",
       independentReviewRequired := ← reqBool req "independent_review_required",

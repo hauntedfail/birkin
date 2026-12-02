@@ -65,6 +65,7 @@ pub mod surface_audit;
 pub mod typography_audit;
 pub mod unit_convergence;
 pub mod unit_models;
+pub mod unit_runner;
 pub mod verify;
 pub mod workflow_cli;
 pub mod workflow_models;

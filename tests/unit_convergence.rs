@@ -43,7 +43,11 @@ fn init_demo_repo() -> TempDir {
     tmp
 }
 
-fn write_plan(dir: &Path, verify_cmds: &[&str]) -> std::path::PathBuf {
+fn write_plan_with_allowed(
+    dir: &Path,
+    allowed_paths: &[&str],
+    verify_cmds: &[&str],
+) -> std::path::PathBuf {
     let plan_path = dir.join("plan.json");
     let verification: Vec<Value> = verify_cmds
         .iter()
@@ -65,7 +69,7 @@ fn write_plan(dir: &Path, verify_cmds: &[&str]) -> std::path::PathBuf {
                 "expected_behavior": "src/app.txt exists and passes check",
                 "status": "ready",
                 "depends_on": [],
-                "allowed_paths": ["src/app.txt"],
+                "allowed_paths": allowed_paths,
                 "forbidden_paths": ["secrets/"],
                 "acceptance": ["src/app.txt updated"],
                 "verification": verification,
@@ -77,6 +81,10 @@ fn write_plan(dir: &Path, verify_cmds: &[&str]) -> std::path::PathBuf {
     });
     fs::write(&plan_path, serde_json::to_string_pretty(&plan).unwrap()).unwrap();
     plan_path
+}
+
+fn write_plan(dir: &Path, verify_cmds: &[&str]) -> std::path::PathBuf {
+    write_plan_with_allowed(dir, &["src/app.txt"], verify_cmds)
 }
 
 fn run_eval_cli(args: &[&str]) -> (i32, Value) {
@@ -351,6 +359,7 @@ fn kernel_handles_infra_backoff_dirty_mutation_and_review_gate() {
         max_attempts: 3,
         has_prev_attempt: false,
         prev_failed_check_count: 0,
+        check_set_changed: false,
         repeated_failure_signature: false,
         strategy_pivoted: false,
         independent_review_required: false,
@@ -390,8 +399,10 @@ fn kernel_handles_infra_backoff_dirty_mutation_and_review_gate() {
 fn monotonic_progress_allows_retry_while_regression_stall_forces_pivot() {
     let repo = init_demo_repo();
     let work = TempDir::new().unwrap();
-    let plan = write_plan(
+    // Permit src/a.ok and src/b.ok in allowed_paths and rely on full Git discovery (no --path hiding).
+    let plan = write_plan_with_allowed(
         work.path(),
+        &["src/app.txt", "src/a.ok", "src/b.ok"],
         &["test -f src/a.ok", "test -f src/b.ok"],
     );
     let history = work.path().join("progress.jsonl");
@@ -405,6 +416,7 @@ fn monotonic_progress_allows_retry_while_regression_stall_forces_pivot() {
             "task_id": "T1",
             "claimed_tree_digest": d1,
             "claimed_status": "fail",
+            "claimed_changed_files": ["src/app.txt"],
             "claimed_checks": [
                 {"id": "verify-1", "exit_code": 1},
                 {"id": "verify-2", "exit_code": 1}
@@ -433,6 +445,7 @@ fn monotonic_progress_allows_retry_while_regression_stall_forces_pivot() {
             "task_id": "T1",
             "claimed_tree_digest": d2,
             "claimed_status": "fail",
+            "claimed_changed_files": ["src/app.txt", "src/a.ok"],
             "claimed_checks": [
                 {"id": "verify-1", "exit_code": 0},
                 {"id": "verify-2", "exit_code": 1}
@@ -444,7 +457,6 @@ fn monotonic_progress_allows_retry_while_regression_stall_forces_pivot() {
     let (c2, b2) = run_eval_cli(&[
         "unit", "evaluate", "--repo", repo.path().to_str().unwrap(),
         "--plan", plan.to_str().unwrap(), "--task", "T1",
-        "--path", "src/app.txt",
         "--handoff", h2.to_str().unwrap(), "--history", history.to_str().unwrap(),
         "--max-attempts", "3", "--no-receipt", "--json",
     ]);
@@ -453,7 +465,7 @@ fn monotonic_progress_allows_retry_while_regression_stall_forces_pivot() {
     assert_eq!(b2["stalled"], false);
     assert_eq!(b2["next_action"], "retry_targeted");
 
-    // Attempt 3: both checks pass -> accepted on final attempt!
+    // Attempt 3: both checks pass -> accepted on final attempt with full Git discovery!
     fs::write(repo.path().join("src/b.ok"), "ok\n").unwrap();
     let d3 = git_revision_state(repo.path(), None).tree_digest.unwrap();
     let h3 = work.path().join("h3.json");
@@ -463,6 +475,7 @@ fn monotonic_progress_allows_retry_while_regression_stall_forces_pivot() {
             "task_id": "T1",
             "claimed_tree_digest": d3,
             "claimed_status": "pass",
+            "claimed_changed_files": ["src/app.txt", "src/a.ok", "src/b.ok"],
             "claimed_checks": [
                 {"id": "verify-1", "exit_code": 0},
                 {"id": "verify-2", "exit_code": 0}
@@ -474,7 +487,6 @@ fn monotonic_progress_allows_retry_while_regression_stall_forces_pivot() {
     let (c3, b3) = run_eval_cli(&[
         "unit", "evaluate", "--repo", repo.path().to_str().unwrap(),
         "--plan", plan.to_str().unwrap(), "--task", "T1",
-        "--path", "src/app.txt",
         "--handoff", h3.to_str().unwrap(), "--history", history.to_str().unwrap(),
         "--max-attempts", "3", "--no-receipt", "--json",
     ]);

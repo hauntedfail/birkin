@@ -384,6 +384,31 @@ pub fn collect_git_changed_paths(
     Ok(paths.into_iter().collect())
 }
 
+/// Verify that `repo_root` matches `task.checkout_root` when the task declares one.
+/// Preserves fallback to `repo_root` when `task.checkout_root` is `None`.
+pub fn check_declared_checkout_root(repo_root: &Path, task: &PlanTaskSpec) -> Option<ProjectFinding> {
+    let declared_root = task.checkout_root.as_deref()?;
+    let declared_canon = fs::canonicalize(declared_root).ok();
+    let actual_canon = fs::canonicalize(repo_root).ok();
+    if declared_canon.is_some() && declared_canon == actual_canon {
+        return None;
+    }
+    Some(ProjectFinding {
+        rule: "SCOPE_CHECKOUT_ROOT_MISMATCH".into(),
+        category: "workflow".into(),
+        severity: "error".into(),
+        file: Some(declared_root.to_string()),
+        line: None,
+        message: format!(
+            "Task '{}' declares checkout_root '{declared_root}', which does not match '{}'.",
+            task.id,
+            repo_root.display()
+        ),
+        remediation: "Run scope verification against the task's declared checkout_root.".into(),
+        details: BTreeMap::new(),
+    })
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
