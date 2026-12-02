@@ -25,14 +25,14 @@ pub use crate::unit_models::{
 pub use crate::unit_runner::PendingHistoryCommit;
 use crate::unit_runner::{
     compare_claimed_check, compute_check_set_sha256, compute_failure_signature,
-    load_attempt_history, lookup_latest_receipt_for_current_state,
+    find_unstaged_or_untracked_paths, load_attempt_history, lookup_latest_receipt_for_pinned_state,
     lookup_latest_task_admit_worker_identity, normalize_rel_path, run_shell_check_with_timeout,
     HistoryLockGuard,
 };
 use crate::workflow_models::{ActiveUnitRecord, PlanTaskSpec};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitConvergenceKernelVerdict {
@@ -51,6 +51,7 @@ pub struct UnitEvaluateOptions {
     pub require_review: bool,
     pub review_receipt_command: String,
     pub worker_identity: Option<String>,
+    pub plan_path: Option<PathBuf>,
     pub allow_check_set_change: bool,
     pub record_history: bool,
 }
@@ -74,8 +75,6 @@ pub struct UnitEvaluateOutcome {
     pub history_commit: PendingHistoryCommit,
 }
 
-/// Resolve final admission and non-accepting action when Mode B Lean certification
-/// runs after a kernel verdict (so failed certificates never publish `next_action = accept`).
 pub fn resolve_certified_verdict(
     kernel_admitted: bool,
     kernel_next_action: &str,
@@ -83,30 +82,14 @@ pub fn resolve_certified_verdict(
     max_attempts: usize,
     cert: Option<&CertificationOutcome>,
 ) -> (bool, String, Option<String>) {
-    let cert_failed = cert.is_some_and(|c| !c.certified);
-    let admitted = kernel_admitted && !cert_failed;
-    let final_next_action = if admitted {
-        "accept".to_string()
-    } else if cert_failed && kernel_next_action == "accept" {
-        if attempt >= max_attempts {
-            "stop_escalate".to_string()
-        } else {
-            "pivot_diagnose".to_string()
-        }
-    } else {
-        kernel_next_action.to_string()
-    };
-    let cert_reason = if cert_failed {
-        let detail = cert
-            .and_then(|c| c.detail.as_deref())
-            .unwrap_or("Lean 4 certificate check returned certified=false");
-        Some(format!(
-            "[UNIT_CERTIFICATION_FAILED] Lean 4 Mode B certificate verification failed: {detail}"
-        ))
-    } else {
-        None
-    };
-    (admitted, final_next_action, cert_reason)
+    crate::unit_models::resolve_certified_verdict(
+        kernel_admitted,
+        kernel_next_action,
+        attempt,
+        max_attempts,
+        cert.map(|c| c.certified),
+        cert.and_then(|c| c.detail.as_deref()),
+    )
 }
 
 pub fn eval_unit_convergence(
@@ -175,22 +158,12 @@ pub fn evaluate_unit_convergence(
     }
     let scope_candidate_vec: Vec<String> = scope_candidates.into_iter().collect();
 
-    let (scope_outcome, _) = verify_task_scope_checked(
-        repo_root,
-        task,
-        &scope_candidate_vec,
-        PathAuthority::SourceEdit,
-        active_units,
-    )?;
+    let (scope_outcome, _) = verify_task_scope_checked(repo_root, task, &scope_candidate_vec, PathAuthority::SourceEdit, active_units)?;
     if let Some(kerr) = scope_outcome.kernel_error {
         return Err(kerr);
     }
     let mut scope_verified = scope_outcome.admitted;
-    let mut scope_findings: Vec<String> = scope_outcome
-        .findings
-        .iter()
-        .map(|f| format!("[{}] {}", f.rule, f.message))
-        .collect();
+    let mut scope_findings: Vec<String> = scope_outcome.findings.iter().map(|f| format!("[{}] {}", f.rule, f.message)).collect();
 
     if let Some(checkout_finding) = check_declared_checkout_root(repo_root, task) {
         scope_verified = false;
@@ -198,16 +171,11 @@ pub fn evaluate_unit_convergence(
     }
 
     if opts.staged {
-        let staged_changed = collect_git_changed_paths(repo_root, true)?;
-        let staged_set: BTreeSet<String> =
-            staged_changed.iter().map(|s| normalize_rel_path(s)).collect();
-        let full_set: BTreeSet<String> =
-            full_git_changed.iter().map(|s| normalize_rel_path(s)).collect();
-        let unstaged: Vec<&String> = full_set.difference(&staged_set).collect();
+        let unstaged = find_unstaged_or_untracked_paths(repo_root)?;
         if !unstaged.is_empty() {
             scope_verified = false;
             scope_findings.push(format!(
-                "[SCOPE_UNSTAGED_MUTATIONS_PRESENT] --staged cannot authorize a live tree with unstaged/untracked changes: {:?}",
+                "[SCOPE_UNSTAGED_MUTATIONS_PRESENT] --staged cannot authorize a live tree with unstaged or untracked changes (including partially staged files): {:?}",
                 unstaged
             ));
         }
@@ -219,10 +187,20 @@ pub fn evaluate_unit_convergence(
     };
     let definitions_disclosed = definitions_are_disclosed(&check_definitions);
     let check_set_sha256 = compute_check_set_sha256(&check_definitions);
-    let raw_check_set_changed = prior
-        .last()
-        .is_some_and(|prev| prev.check_set_sha256.as_deref() != Some(check_set_sha256.as_str()));
+    let prior_baseline = prior.last().and_then(|prev| {
+        prev.authorized_check_set_sha256
+            .as_deref()
+            .or(prev.check_set_sha256.as_deref())
+    });
+    let raw_check_set_changed = prior_baseline.is_some_and(|b| b != check_set_sha256.as_str());
     let check_set_changed = raw_check_set_changed && !opts.allow_check_set_change;
+    let authorized_check_set_sha256 = if check_set_changed {
+        prior_baseline
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| check_set_sha256.clone())
+    } else {
+        check_set_sha256.clone()
+    };
 
     let claimed_by_id: BTreeMap<&str, &WorkerClaimedCheck> = handoff
         .claimed_checks
@@ -319,8 +297,14 @@ pub fn evaluate_unit_convergence(
                     continue;
                 };
                 covered_commands.insert(receipt_cmd.to_string());
-                let (chain_ok, matched) =
-                    lookup_latest_receipt_for_current_state(repo_root, spec, receipt_cmd, false);
+                let (chain_ok, matched) = lookup_latest_receipt_for_pinned_state(
+                    repo_root,
+                    spec,
+                    receipt_cmd,
+                    live_tree_digest.as_deref(),
+                    rev.git_head.as_deref(),
+                    false,
+                );
                 if !chain_ok {
                     all_backed = false;
                     failed_check_count += 1;
@@ -374,12 +358,24 @@ pub fn evaluate_unit_convergence(
                 if cmd.is_empty() || covered_commands.contains(cmd) {
                     continue;
                 }
-                let (chain_ok, matched) =
-                    lookup_latest_receipt_for_current_state(repo_root, spec, cmd, true);
+                let (chain_ok, matched) = lookup_latest_receipt_for_pinned_state(
+                    repo_root,
+                    spec,
+                    cmd,
+                    live_tree_digest.as_deref(),
+                    rev.git_head.as_deref(),
+                    true,
+                );
                 if !chain_ok || matched.is_none() {
                     all_backed = false;
                     failed_check_count += 1;
                 }
+            }
+            let post_rev = git_revision_state(repo_root, None);
+            post_replay_tree_digest = post_rev.tree_digest.clone();
+            if live_tree_digest.is_none() || post_replay_tree_digest != live_tree_digest {
+                evidence_bound_to_tree = false;
+                all_backed = false;
             }
             checks_replayed_by_orchestrator =
                 all_backed && observed_check_count == check_definitions.len() && observed_check_count > 0;
@@ -419,10 +415,12 @@ pub fn evaluate_unit_convergence(
     let mut trusted_worker_identity: Option<String> = None;
     let mut trusted_reviewer_identity: Option<String> = None;
     let independent_review_passed = if opts.require_review {
-        let (chain_ok, rev_receipt) = lookup_latest_receipt_for_current_state(
+        let (chain_ok, rev_receipt) = lookup_latest_receipt_for_pinned_state(
             repo_root,
             spec,
             &opts.review_receipt_command,
+            live_tree_digest.as_deref(),
+            rev.git_head.as_deref(),
             true,
         );
         trusted_reviewer_identity = rev_receipt.as_ref().and_then(|rec| {
@@ -439,7 +437,14 @@ pub fn evaluate_unit_convergence(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
-            .or_else(|| lookup_latest_task_admit_worker_identity(repo_root, spec, &task.id));
+            .or_else(|| {
+                lookup_latest_task_admit_worker_identity(
+                    repo_root,
+                    spec,
+                    &task.id,
+                    opts.plan_path.as_deref(),
+                )
+            });
         if let (Some(ref tw), Some(ref hw)) = (&trusted_worker_identity, &handoff.worker_identity) {
             if !hw.trim().is_empty() && hw.trim() != tw {
                 claim_mismatches.push(format!(
@@ -517,6 +522,7 @@ pub fn evaluate_unit_convergence(
         attempt,
         tree_digest: live_tree_digest.clone(),
         check_set_sha256: check_set_sha256.clone(),
+        authorized_check_set_sha256,
         observed_check_count,
         failed_check_count,
         failure_signature: failure_signature.clone(),

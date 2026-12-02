@@ -292,6 +292,46 @@ fn require_review_uses_review_closure_verify_receipt_and_trusted_identities() {
     );
     assert_eq!(c3, 0, "distinct trusted review should pass: {b3}");
     assert_eq!(b3["admitted"], true);
+
+    // 4. Newer FAIL review receipt on the SAME tree must override the older PASS receipt!
+    let fail_rev_state = work.path().join("review_fail.json");
+    fs::write(
+        &fail_rev_state,
+        serde_json::to_string_pretty(&json!({
+            "request_re_review": true,
+            "canonical_review_items": [{
+                "item_key": "R2",
+                "classification": "must_fix",
+                "replied": false,
+                "resolved": false,
+                "fix_verified": false
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let (rf_code, _) = run_birkin_env(
+        &[
+            "review-closure", "verify", fail_rev_state.to_str().unwrap(),
+            "--reviewer-identity", "reviewer-alice",
+            "--repo", repo.path().to_str().unwrap(), "--json",
+        ],
+        &envs,
+    );
+    assert_eq!(rf_code, 1);
+    let (c4, b4) = run_birkin_env(
+        &[
+            "unit", "evaluate", "--repo", repo.path().to_str().unwrap(),
+            "--plan", plan.to_str().unwrap(), "--task", "T1",
+            "--handoff", handoff.to_str().unwrap(),
+            "--require-review", "--worker-identity", "worker-bob",
+            "--history", work.path().join("h4.jsonl").to_str().unwrap(),
+            "--no-receipt", "--json",
+        ],
+        &envs,
+    );
+    assert_eq!(c4, 1);
+    assert_eq!(b4["kernel_request"]["independent_review_passed"], false);
 }
 
 #[test]
@@ -452,6 +492,20 @@ fn check_set_change_blocks_fake_progress_and_cert_failure_never_publishes_accept
     assert_eq!(b2["attempt"], 2);
     assert_eq!(b2["kernel_request"]["check_set_changed"], true);
     assert_eq!(b2["next_action"], "pivot_diagnose");
+
+    // Attempt 3: resubmitting the SAME unauthorized changed check set MUST STILL be rejected (baseline not poisoned!)
+    let (_, b2_repeat) = run_birkin_env(
+        &[
+            "unit", "evaluate", "--repo", repo.path().to_str().unwrap(),
+            "--plan", plan1.to_str().unwrap(), "--task", "T1",
+            "--handoff", h2.to_str().unwrap(), "--history", history.to_str().unwrap(),
+            "--max-attempts", "4", "--no-receipt", "--json",
+        ],
+        &[],
+    );
+    assert_eq!(b2_repeat["attempt"], 3);
+    assert_eq!(b2_repeat["kernel_request"]["check_set_changed"], true);
+    assert_eq!(b2_repeat["next_action"], "pivot_diagnose");
 
     let failed_cert = CertificationOutcome {
         certified: false,

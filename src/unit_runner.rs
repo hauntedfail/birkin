@@ -1,20 +1,23 @@
-//! Timeout-enforced shell check runner, exclusive attempt-history locking,
-//! check-set fingerprinting, and verified ledger receipt lookups for `birkin unit evaluate`.
+//! Timeout-enforced streaming shell check runner, exclusive attempt-history locking,
+//! check-set fingerprinting, and verified pinned ledger receipt lookups for `birkin unit evaluate`.
 
 use crate::config_utils::sha256_hex;
 use crate::ledger::{
-    canonical_spec_sha256, git_revision_state, read_receipts, resolve_ledger_path, verify_chain,
+    canonical_spec_sha256, read_receipts, resolve_ledger_path, verify_chain,
 };
 use crate::project_models::ProjectSpec;
 use crate::unit_models::{
     AttemptRecord, CheckDefinition, ReplayedCheckResult, WorkerClaimedCheck,
+    DEFAULT_CHECK_TIMEOUT_SECS,
 };
 use chrono::Utc;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,9 +53,27 @@ fn terminate_process_tree(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-/// Run a declared shell check while draining stdout/stderr concurrently and enforcing
-/// an absolute wall-clock timeout. Timed-out checks are killed and returned with
-/// `timed_out = true` and `exit_code = 124` (never admitted as passing).
+fn spawn_stream_hasher<R: Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut hasher = Sha256::new();
+        if let Some(mut reader) = pipe {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+        }
+        let _ = tx.send(format!("{:x}", hasher.finalize()));
+    });
+    rx
+}
+
+/// Run a declared shell check while streaming stdout/stderr into O(1)-memory SHA-256
+/// hashers, enforcing an absolute wall-clock timeout across both child execution and
+/// pipe draining, and terminating lingering process trees.
 pub fn run_shell_check_with_timeout(
     repo_root: &Path,
     command: &str,
@@ -92,26 +113,11 @@ pub fn run_shell_check_with_timeout(
         .spawn()
         .map_err(|e| format!("Failed spawning check command '{command}': {e}"))?;
 
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let out_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut r) = stdout_pipe {
-            let _ = r.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let err_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut r) = stderr_pipe {
-            let _ = r.read_to_end(&mut buf);
-        }
-        buf
-    });
+    let out_rx = spawn_stream_hasher(child.stdout.take());
+    let err_rx = spawn_stream_hasher(child.stderr.take());
 
     let mut timed_out = false;
-    let exit_code = loop {
+    let mut exit_code = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.code().unwrap_or(-1),
             Ok(None) => {
@@ -129,16 +135,36 @@ pub fn run_shell_check_with_timeout(
         }
     };
 
-    let stdout = out_handle.join().unwrap_or_default();
-    let stderr = err_handle.join().unwrap_or_default();
-    let mut combined = Vec::with_capacity(stdout.len() + stderr.len() + 16);
-    combined.extend_from_slice(&stdout);
-    combined.push(b'\n');
-    combined.extend_from_slice(&stderr);
+    // Bounded pipe drain so detached descendants holding FDs can never block indefinitely.
+    let grace = deadline.saturating_sub(t0.elapsed()).max(Duration::from_millis(250));
+    let out_digest = match out_rx.recv_timeout(grace) {
+        Ok(d) => d,
+        Err(_) => {
+            timed_out = true;
+            exit_code = 124;
+            terminate_process_tree(&mut child);
+            "stream_timeout".to_string()
+        }
+    };
+    let rem = deadline.saturating_sub(t0.elapsed()).max(Duration::from_millis(100));
+    let err_digest = match err_rx.recv_timeout(rem) {
+        Ok(d) => d,
+        Err(_) => {
+            timed_out = true;
+            exit_code = 124;
+            terminate_process_tree(&mut child);
+            "stream_timeout".to_string()
+        }
+    };
+
+    let mut combined = Sha256::new();
+    combined.update(out_digest.as_bytes());
+    combined.update(b"\n");
+    combined.update(err_digest.as_bytes());
     if timed_out {
-        combined.extend_from_slice(b"\n[BIRKIN_CHECK_TIMEOUT]");
+        combined.update(b"\n[BIRKIN_CHECK_TIMEOUT]");
     }
-    let output_sha256 = sha256_hex(&combined);
+    let output_sha256 = format!("{:x}", combined.finalize());
     Ok(ShellCheckRun {
         exit_code,
         timed_out,
@@ -230,8 +256,8 @@ pub fn append_attempt_history(path: &Path, record: &AttemptRecord) -> Result<(),
     Ok(())
 }
 
-/// Deterministic SHA-256 fingerprint of the disclosed check set so progress is
-/// only compared across equivalent check definitions.
+/// Deterministic SHA-256 fingerprint of the disclosed check set (including effective
+/// timeout) so progress is only compared across equivalent check definitions.
 pub fn compute_check_set_sha256(defs: &[CheckDefinition]) -> String {
     let mut canonical: Vec<Value> = defs
         .iter()
@@ -242,6 +268,7 @@ pub fn compute_check_set_sha256(defs: &[CheckDefinition]) -> String {
                 "command": d.command.trim(),
                 "pass_condition": d.pass_condition.trim(),
                 "boundary": d.boundary.trim(),
+                "timeout_seconds": d.timeout_seconds.unwrap_or(DEFAULT_CHECK_TIMEOUT_SECS),
                 "receipt_command": d.receipt_command.as_deref().map(str::trim),
             })
         })
@@ -260,24 +287,14 @@ pub struct MatchedLedgerReceipt {
     pub meta: Map<String, Value>,
 }
 
-fn ledger_relative_ignore(repo_root: &Path, ledger_path: &Path) -> Option<String> {
-    let root = fs::canonicalize(repo_root).ok()?;
-    let lp = fs::canonicalize(ledger_path).unwrap_or_else(|_| ledger_path.to_path_buf());
-    let rel = lp.strip_prefix(&root).ok()?;
-    Some(
-        rel.components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/"),
-    )
-}
-
-/// Look up the latest verified ledger receipt matching the current live working tree
-/// (`tree_digest`, `git_head`, `spec_sha256`) for `command`.
-pub fn lookup_latest_receipt_for_current_state(
+/// Look up the latest verified ledger receipt pinned to an exact `(tree_digest, git_head, spec_sha256)`.
+/// Stops at the MOST RECENT matching receipt so a newer FAIL is never bypassed by an older PASS.
+pub fn lookup_latest_receipt_for_pinned_state(
     repo_root: &Path,
     spec: &ProjectSpec,
     command: &str,
+    expected_tree_digest: Option<&str>,
+    expected_git_head: Option<&str>,
     require_pass: bool,
 ) -> (bool, Option<MatchedLedgerReceipt>) {
     let ledger_path = resolve_ledger_path(repo_root, spec);
@@ -286,9 +303,7 @@ pub fn lookup_latest_receipt_for_current_state(
     if !chain_ok {
         return (false, None);
     }
-    let ignore_rel = ledger_relative_ignore(repo_root, &ledger_path);
-    let rev = git_revision_state(repo_root, ignore_rel.as_deref());
-    let Some(ref td) = rev.tree_digest else {
+    let Some(td) = expected_tree_digest else {
         return (true, None);
     };
     let spec_sha = canonical_spec_sha256(spec);
@@ -302,22 +317,23 @@ pub fn lookup_latest_receipt_for_current_state(
         if entry.get("spec_sha256").and_then(Value::as_str) != Some(spec_sha.as_str()) {
             continue;
         }
-        if entry.get("tree_digest").and_then(Value::as_str) != Some(td.as_str()) {
+        if entry.get("tree_digest").and_then(Value::as_str) != Some(td) {
             continue;
         }
-        if let Some(ref gh) = rev.git_head {
-            if entry.get("git_head").and_then(Value::as_str) != Some(gh.as_str()) {
+        if let Some(gh) = expected_git_head {
+            if entry.get("git_head").and_then(Value::as_str) != Some(gh) {
                 continue;
             }
         }
         let Some(exit_code) = entry.get("exit_code").and_then(Value::as_i64) else {
-            continue;
+            return (true, None);
         };
         let Some(outcome) = entry.get("outcome").and_then(Value::as_str) else {
-            continue;
+            return (true, None);
         };
+        // Latest receipt for this exact tree governs; never skip a newer FAIL to find an older PASS.
         if require_pass && (exit_code != 0 || outcome != "PASS") {
-            continue;
+            return (true, None);
         }
         let receipt_sha256 = entry
             .get("receipt_sha256")
@@ -348,12 +364,13 @@ pub fn lookup_latest_receipt_for_current_state(
     (true, None)
 }
 
-/// Look up the trusted worker identity from the latest passing `unit-admit` receipt
-/// for `task_id` in a verified hash-chained ledger.
+/// Look up the trusted worker identity from the MOST RECENT passing `unit-admit` receipt
+/// matching `(plan_path, task_id)`. Stops at the latest admission (never falls back to stale ones).
 pub fn lookup_latest_task_admit_worker_identity(
     repo_root: &Path,
     spec: &ProjectSpec,
     task_id: &str,
+    plan_path: Option<&Path>,
 ) -> Option<String> {
     let ledger_path = resolve_ledger_path(repo_root, spec);
     let entries = read_receipts(&ledger_path);
@@ -361,6 +378,12 @@ pub fn lookup_latest_task_admit_worker_identity(
     if !chain_ok {
         return None;
     }
+    let expected_plan = plan_path.map(|p| {
+        fs::canonicalize(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .to_string_lossy()
+            .into_owned()
+    });
     for entry in entries.iter().rev() {
         if entry.get("_corrupt").and_then(Value::as_bool).unwrap_or(false) {
             continue;
@@ -379,14 +402,50 @@ pub fn lookup_latest_task_admit_worker_identity(
         if meta.get("task").and_then(Value::as_str) != Some(task_id) {
             continue;
         }
-        if let Some(id) = meta.get("worker_identity").and_then(Value::as_str) {
-            let trimmed = id.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
+        if let Some(ref exp_plan) = expected_plan {
+            let rec_plan = meta.get("plan").and_then(Value::as_str).map(|s| {
+                fs::canonicalize(s)
+                    .unwrap_or_else(|_| PathBuf::from(s))
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            if rec_plan.as_deref() != Some(exp_plan.as_str()) {
+                continue;
             }
         }
+        return meta
+            .get("worker_identity")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
     }
     None
+}
+
+/// Detect whether the working tree has ANY unstaged tracked modification (including
+/// partially staged `MM` files) or untracked file.
+pub fn find_unstaged_or_untracked_paths(repo_root: &Path) -> Result<Vec<String>, String> {
+    let out = Command::new("git")
+        .current_dir(repo_root)
+        .args(["status", "--porcelain=v1", "-z", "--no-renames", "-uall"])
+        .output()
+        .map_err(|e| format!("Failed invoking git status: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let mut dirty = Vec::new();
+    for rec in out.stdout.split(|&b| b == 0) {
+        if rec.len() <= 3 {
+            continue;
+        }
+        let is_untracked = rec[0] == b'?' && rec[1] == b'?';
+        let has_worktree_change = rec[1] != b' ';
+        if is_untracked || has_worktree_change {
+            dirty.push(String::from_utf8_lossy(&rec[3..]).into_owned());
+        }
+    }
+    Ok(dirty)
 }
 
 /// Transactional handle holding the exclusive history lock until final admission
@@ -400,6 +459,7 @@ pub struct PendingHistoryCommit {
     pub(crate) attempt: usize,
     pub(crate) tree_digest: Option<String>,
     pub(crate) check_set_sha256: String,
+    pub(crate) authorized_check_set_sha256: String,
     pub(crate) observed_check_count: usize,
     pub(crate) failed_check_count: usize,
     pub(crate) failure_signature: Option<String>,
@@ -419,6 +479,7 @@ impl PendingHistoryCommit {
             attempt: self.attempt,
             tree_digest: self.tree_digest,
             check_set_sha256: Some(self.check_set_sha256),
+            authorized_check_set_sha256: Some(self.authorized_check_set_sha256),
             observed_check_count: self.observed_check_count,
             failed_check_count: self.failed_check_count,
             failure_signature: self.failure_signature,

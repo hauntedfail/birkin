@@ -331,6 +331,37 @@ fn explicit_path_and_staged_cannot_hide_live_out_of_scope_changes() {
     );
     assert_eq!(c2, 1);
     assert_eq!(b2["kernel_request"]["scope_verified"], false);
+
+    // 3. Partially staged (`MM`) file: remove untracked secret, modify staged src/app.txt again -> MUST FAIL under --staged!
+    fs::remove_dir_all(repo.path().join("secrets")).unwrap();
+    fs::write(repo.path().join("src/app.txt"), "v3-unstaged\n").unwrap();
+    let d3 = git_revision_state(repo.path(), None).tree_digest.unwrap();
+    let h_mm = work.path().join("h_mm.json");
+    fs::write(
+        &h_mm,
+        serde_json::to_string_pretty(&json!({
+            "task_id": "T1",
+            "claimed_tree_digest": d3,
+            "claimed_status": "pass",
+            "claimed_changed_files": ["src/app.txt"],
+            "claimed_checks": [{"id": "verify-1", "exit_code": 0}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let (c3, b3) = run_birkin_env(
+        &[
+            "unit", "evaluate", "--repo", repo.path().to_str().unwrap(),
+            "--plan", plan.to_str().unwrap(), "--task", "T1",
+            "--staged",
+            "--handoff", h_mm.to_str().unwrap(),
+            "--history", work.path().join("h3.jsonl").to_str().unwrap(),
+            "--no-receipt", "--json",
+        ],
+        &[],
+    );
+    assert_eq!(c3, 1);
+    assert_eq!(b3["kernel_request"]["scope_verified"], false);
 }
 
 #[test]

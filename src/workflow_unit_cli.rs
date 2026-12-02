@@ -170,6 +170,7 @@ pub fn handle_unit_evaluate(args: UnitEvaluateArgs) -> i32 {
         require_review: args.require_review,
         review_receipt_command: args.review_receipt.clone(),
         worker_identity: args.worker_identity.clone(),
+        plan_path: Some(args.plan.clone()),
         allow_check_set_change: args.allow_check_set_change,
         record_history: !args.no_record_history,
     };

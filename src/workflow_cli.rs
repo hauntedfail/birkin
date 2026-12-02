@@ -140,6 +140,7 @@ pub enum ReviewClosureAction {
     Verify {
         /// Path to review-state.json
         state: PathBuf,
+        #[arg(long = "reviewer-identity")] reviewer_identity: Option<String>,
         #[command(flatten)] common: WorkflowRepoArgs,
     },
 }
@@ -252,7 +253,7 @@ pub fn dispatch_workflow(cmd: WorkflowCommand) -> i32 {
         WorkflowCommand::Unit { action: UnitAction::Evaluate(args) } => handle_unit_evaluate(*args),
         WorkflowCommand::Stage { action: StageAction::Verify(args) } => handle_stage_verify(*args),
         WorkflowCommand::Sawyer { action: SawyerAction::Verify { pack, phase, common } } => handle_sawyer_verify(&pack, &phase, &common),
-        WorkflowCommand::ReviewClosure { action: ReviewClosureAction::Verify { state, common } } => handle_review_closure_verify(&state, &common),
+        WorkflowCommand::ReviewClosure { action: ReviewClosureAction::Verify { state, reviewer_identity, common } } => handle_review_closure_verify(&state, reviewer_identity.as_deref(), &common),
         WorkflowCommand::Blocker { action: BlockerAction::Verify { evidence, common } } => handle_blocker_verify(&evidence, &common),
         WorkflowCommand::Cutover { action: CutoverAction::Verify { evidence, common } } => handle_cutover_verify(&evidence, &common),
         WorkflowCommand::Delivery { action: DeliveryAction::Verify { action, target_branches, policy, offline, common } } => handle_delivery_verify(&action, &target_branches, policy.as_deref(), offline, &common),
@@ -530,7 +531,7 @@ fn handle_unit_verify_scope(args: UnitVerifyScopeArgs) -> i32 {
     exit_code
 }
 
-fn handle_review_closure_verify(state_path: &Path, common: &WorkflowRepoArgs) -> i32 {
+fn handle_review_closure_verify(state_path: &Path, cli_reviewer: Option<&str>, common: &WorkflowRepoArgs) -> i32 {
     let t0 = Instant::now();
     let (repo_root, spec, _) = match load_workflow_repo(&common.repo, common.spec.as_deref()) {
         Ok(v) => v,
@@ -565,7 +566,7 @@ fn handle_review_closure_verify(state_path: &Path, common: &WorkflowRepoArgs) ->
     meta.insert("state_file".into(), json!(state_str));
     meta.insert("item_count".into(), json!(doc.canonical_review_items.len()));
     meta.insert("request_re_review".into(), json!(doc.request_re_review));
-    if let Some(id) = doc.reviewer_identity.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(id) = cli_reviewer.or(doc.reviewer_identity.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
         meta.insert("reviewer_identity".into(), json!(id));
     }
     meta.insert("closed".into(), json!(closed));

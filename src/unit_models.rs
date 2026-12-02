@@ -123,6 +123,8 @@ pub struct AttemptRecord {
     pub tree_digest: Option<String>,
     #[serde(default)]
     pub check_set_sha256: Option<String>,
+    #[serde(default)]
+    pub authorized_check_set_sha256: Option<String>,
     pub observed_check_count: usize,
     pub failed_check_count: usize,
     pub failure_signature: Option<String>,
@@ -195,6 +197,40 @@ pub fn definitions_are_disclosed(defs: &[CheckDefinition]) -> bool {
             && !d.boundary.trim().is_empty()
             && d.timeout_seconds != Some(0)
     })
+}
+
+/// Resolve final admission and non-accepting action when Mode B Lean certification
+/// runs after a kernel verdict (so failed certificates never publish `next_action = accept`).
+pub fn resolve_certified_verdict(
+    kernel_admitted: bool,
+    kernel_next_action: &str,
+    attempt: usize,
+    max_attempts: usize,
+    certified: Option<bool>,
+    cert_detail: Option<&str>,
+) -> (bool, String, Option<String>) {
+    let cert_failed = certified == Some(false);
+    let admitted = kernel_admitted && !cert_failed;
+    let final_next_action = if admitted {
+        "accept".to_string()
+    } else if cert_failed && kernel_next_action == "accept" {
+        if attempt >= max_attempts {
+            "stop_escalate".to_string()
+        } else {
+            "pivot_diagnose".to_string()
+        }
+    } else {
+        kernel_next_action.to_string()
+    };
+    let cert_reason = if cert_failed {
+        let detail = cert_detail.unwrap_or("Lean 4 certificate check returned certified=false");
+        Some(format!(
+            "[UNIT_CERTIFICATION_FAILED] Lean 4 Mode B certificate verification failed: {detail}"
+        ))
+    } else {
+        None
+    };
+    (admitted, final_next_action, cert_reason)
 }
 
 pub fn build_proof_definition(defs: &[CheckDefinition]) -> Value {
