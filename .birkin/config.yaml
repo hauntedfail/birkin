@@ -42,6 +42,7 @@ architecture:
         - "src/models.rs"
         - "src/project_models.rs"
         - "src/proof_models.rs"
+        - "src/unit_models.rs"
         - "src/workflow_models.rs"
       allowed_dependencies:
         - core
@@ -92,6 +93,7 @@ architecture:
         - "src/scope_contract.rs"
         - "src/sensors.rs"
         - "src/semantic.rs"
+        - "src/unit_convergence.rs"
         - "src/verify.rs"
       allowed_dependencies:
         - core
@@ -122,6 +124,7 @@ architecture:
         - "src/workflow_cli.rs"
         - "src/workflow_ops_cli.rs"
         - "src/workflow_stage_cli.rs"
+        - "src/workflow_unit_cli.rs"
         - "src/lib.rs"
         - "src/main.rs"
       allowed_dependencies:
@@ -148,6 +151,8 @@ architecture:
         - "src/models.rs"
         - "src/project_models.rs"
         - "src/proof_models.rs"
+        - "src/unit_models.rs"
+        - "src/unit_convergence.rs"
         - "src/workflow_models.rs"
         - "src/imports_parser.rs"
         - "src/rust_ast_imports.rs"

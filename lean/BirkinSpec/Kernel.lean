@@ -322,6 +322,30 @@ def handleRequest (req : JVal) : Except String JVal := do
     pure (verdictJson (evalLoop ev) [
       ("next_action", .str (loopNextActionWire (loopNextAction ev)))
     ])
+  | "unit_convergence_admit" =>
+    let ev : UnitEvalEvidence := {
+      evidenceBoundToTree := ← reqBool req "evidence_bound_to_tree",
+      definitionsDisclosed := ← reqBool req "definitions_disclosed",
+      checksReplayedByOrchestrator := ← reqBool req "checks_replayed_by_orchestrator",
+      workerClaimsMatchObserved := ← reqBool req "worker_claims_match_observed",
+      scopeVerified := ← reqBool req "scope_verified",
+      mutationClean := ← reqBool req "mutation_clean",
+      infraFailure := ← reqBool req "infra_failure",
+      observedCheckCount := ← reqNat req "observed_check_count",
+      failedCheckCount := ← reqNat req "failed_check_count",
+      attempt := ← reqNat req "attempt",
+      maxAttempts := ← reqNat req "max_attempts",
+      hasPrevAttempt := ← reqBool req "has_prev_attempt",
+      prevFailedCheckCount := ← reqNat req "prev_failed_check_count",
+      repeatedFailureSignature := ← reqBool req "repeated_failure_signature",
+      strategyPivoted := ← reqBool req "strategy_pivoted",
+      independentReviewRequired := ← reqBool req "independent_review_required",
+      independentReviewPassed := ← reqBool req "independent_review_passed"
+    }
+    pure (verdictJson (evalUnitConvergence ev) [
+      ("next_action", .str (unitNextActionWire (unitNextAction ev))),
+      ("stalled", .bool (unitStalled ev))
+    ])
   | other =>
     .error s!"unknown kernel operation '{other}'"
 

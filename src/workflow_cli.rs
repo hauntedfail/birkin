@@ -25,6 +25,7 @@ use crate::workflow_ops_cli::{
     CutoverAction, DeliveryAction,
 };
 use crate::workflow_stage_cli::{handle_sawyer_verify, handle_stage_verify, StageVerifyArgs};
+use crate::workflow_unit_cli::{handle_unit_evaluate, UnitEvaluateArgs};
 use clap::{Args, Subcommand};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -118,6 +119,8 @@ pub enum UnitAction {
     /// Verify changed or staged files stay inside task allowed_paths and disjoint from active units
     #[command(name = "verify-scope")]
     VerifyScope(Box<UnitVerifyScopeArgs>),
+    /// Zero-trust worker evidence verification and anti-negative-loop convergence gate
+    Evaluate(Box<UnitEvaluateArgs>),
 }
 
 #[derive(Subcommand, Debug)]
@@ -130,12 +133,9 @@ pub enum StageAction {
 pub enum SawyerAction {
     /// Verify Sawyer Git context pack for preflight, staged, or post-push phase
     Verify {
-        #[arg(long)]
-        pack: PathBuf,
-        #[arg(long, default_value = "preflight")]
-        phase: String,
-        #[command(flatten)]
-        common: WorkflowRepoArgs,
+        #[arg(long)] pack: PathBuf,
+        #[arg(long, default_value = "preflight")] phase: String,
+        #[command(flatten)] common: WorkflowRepoArgs,
     },
 }
 
@@ -145,8 +145,7 @@ pub enum ReviewClosureAction {
     Verify {
         /// Path to review-state.json
         state: PathBuf,
-        #[command(flatten)]
-        common: WorkflowRepoArgs,
+        #[command(flatten)] common: WorkflowRepoArgs,
     },
 }
 
@@ -255,6 +254,7 @@ pub fn dispatch_workflow(cmd: WorkflowCommand) -> i32 {
         WorkflowCommand::Plan { action: PlanAction::Verify { plan, common } } => handle_plan_verify(&plan, &common),
         WorkflowCommand::Unit { action: UnitAction::Admit(args) } => handle_unit_admit(*args),
         WorkflowCommand::Unit { action: UnitAction::VerifyScope(args) } => handle_unit_verify_scope(*args),
+        WorkflowCommand::Unit { action: UnitAction::Evaluate(args) } => handle_unit_evaluate(*args),
         WorkflowCommand::Stage { action: StageAction::Verify(args) } => handle_stage_verify(*args),
         WorkflowCommand::Sawyer { action: SawyerAction::Verify { pack, phase, common } } => handle_sawyer_verify(&pack, &phase, &common),
         WorkflowCommand::ReviewClosure { action: ReviewClosureAction::Verify { state, common } } => handle_review_closure_verify(&state, &common),
