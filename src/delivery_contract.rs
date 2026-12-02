@@ -164,7 +164,7 @@ fn check_receipts(repo_root: &Path, spec: &ProjectSpec, require_clean: bool) -> 
 }
 
 fn peel_to_commit_sha(repo_root: &Path, sha: &str) -> String {
-    run_git(repo_root, &["rev-parse", "--verify", &format!("{sha}^{{commit}}")])
+    run_git(repo_root, &["--no-replace-objects", "rev-parse", "--verify", &format!("{sha}^{{commit}}")])
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| sha.to_string())
 }
@@ -352,7 +352,7 @@ pub fn evaluate_delivery_commit(
 }
 
 /// Parse `(local_sha, target_ref)` updates from Git `pre-push` stdin lines.
-/// Preserves branch names for `refs/heads/<name>` and full `refs/tags/<name>` for release tags.
+/// Preserves branch names for `refs/heads/<name>` and full ref names for tags or other namespaces.
 pub fn parse_pre_push_updates(stdin_text: &str) -> Vec<(String, String)> {
     stdin_text
         .lines()
@@ -361,9 +361,10 @@ pub fn parse_pre_push_updates(stdin_text: &str) -> Vec<(String, String)> {
             let remote_ref = *cols.get(2)?;
             let target = if let Some(branch) = remote_ref.strip_prefix("refs/heads/") {
                 (!branch.is_empty()).then(|| branch.to_string())?
+            } else if remote_ref.starts_with("refs/") && !remote_ref.ends_with('/') {
+                remote_ref.to_string()
             } else {
-                let tag = remote_ref.strip_prefix("refs/tags/")?;
-                (!tag.is_empty()).then(|| remote_ref.to_string())?
+                return None;
             };
             Some((cols[1].to_string(), target))
         })
