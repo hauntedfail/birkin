@@ -285,6 +285,98 @@ fn pre_tool_and_git_hooks_enforce_global_pr_workflow() {
         String::from_utf8_lossy(&out2.stderr)
     );
 
+    // Even when checked out on protected `main`, pushing a tag pointing to a verified commit passes,
+    // while pushing an unverified tag or mixing `refs/heads/main` with a tag fails closed.
+    git(root, &["checkout", "main"]);
+    let main_sha = String::from_utf8(
+        Command::new("git")
+            .current_dir(root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    git(root, &["tag", "-a", "v1.0.0", "-m", "release v1.0.0"]);
+    let tag_sha = String::from_utf8(
+        Command::new("git")
+            .current_dir(root)
+            .args(["rev-parse", "refs/tags/v1.0.0"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    assert_ne!(tag_sha, main_sha, "annotated tag must have distinct object SHA");
+
+    let mut tag_ok = Command::new(bin)
+        .env("HERMES_HOME", hermes_home.path())
+        .args(["hook", "pre-push", &root.to_string_lossy()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    tag_ok
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(format!("refs/tags/v1.0.0 {tag_sha} refs/tags/v1.0.0 0000000\n").as_bytes())
+        .unwrap();
+    let out_tag_ok = tag_ok.wait_with_output().unwrap();
+    assert_eq!(
+        out_tag_ok.status.code(),
+        Some(EXIT_PASS),
+        "annotated tag on verified commit should pass pre-push; stderr={}",
+        String::from_utf8_lossy(&out_tag_ok.stderr)
+    );
+
+    let mut tag_unverified = Command::new(bin)
+        .env("HERMES_HOME", hermes_home.path())
+        .args(["hook", "pre-push", &root.to_string_lossy()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    tag_unverified
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"refs/tags/v0.0.1 deadbeefdeadbeefdeadbeefdeadbeefdeadbeef refs/tags/v0.0.1 0000000\n")
+        .unwrap();
+    let out_tag_unverified = tag_unverified.wait_with_output().unwrap();
+    assert_eq!(out_tag_unverified.status.code(), Some(EXIT_STATIC));
+    assert!(String::from_utf8_lossy(&out_tag_unverified.stderr).contains("DELIVERY_RECEIPTS_MISSING"));
+
+    let mut tag_plus_main = Command::new(bin)
+        .env("HERMES_HOME", hermes_home.path())
+        .args(["hook", "pre-push", &root.to_string_lossy()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    tag_plus_main
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(
+            format!(
+                "refs/heads/main {main_sha} refs/heads/main 0000000\nrefs/tags/v1.0.0 {tag_sha} refs/tags/v1.0.0 0000000\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let out_tag_plus_main = tag_plus_main.wait_with_output().unwrap();
+    assert_eq!(out_tag_plus_main.status.code(), Some(EXIT_STATIC));
+    assert!(String::from_utf8_lossy(&out_tag_plus_main.stderr).contains("DELIVERY_PROTECTED_PUSH"));
+    git(root, &["checkout", "feat/demo"]);
+
     // Configured remote.origin.push mapping feature branch to main is blocked by pre-tool guard
     git(root, &["config", "remote.origin.push", "refs/heads/feat/demo:refs/heads/main"]);
     let d_cfg_push = evaluate_pre_tool_call_with_policy(
