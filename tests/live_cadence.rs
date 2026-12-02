@@ -223,7 +223,7 @@ class FakeCtx:
 
 ctx = FakeCtx()
 mod.register(ctx)
-assert set(ctx.hooks) == {"pre_tool_call", "transform_tool_result", "pre_verify", "on_interim_message", "on_session_end"}
+assert set(ctx.hooks) == {"pre_llm_call", "pre_tool_call", "post_tool_call", "transform_tool_result", "pre_verify", "on_interim_message", "on_session_end"}
 assert "birkin.live-cadence" in ctx.sections
 render_fn, pos = ctx.sections["birkin.live-cadence"]
 assert pos == "after_memory"

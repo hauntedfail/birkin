@@ -17,3 +17,4 @@ import BirkinSpec.Diagnostics
 import BirkinSpec.UiPhilosophy
 import BirkinSpec.CadenceContract
 import BirkinSpec.ScriptGuardContract
+import BirkinSpec.SkillRoutingContract
