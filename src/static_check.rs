@@ -68,6 +68,26 @@ pub fn verify_static(
     env_path: Option<&Path>,
     skills_dir: Option<&Path>,
 ) -> (i32, Vec<Finding>) {
+    let derived_plugins = skills_dir
+        .and_then(|s| s.parent())
+        .map(|h| h.join("plugins"))
+        .or_else(|| env_path.and_then(|e| e.parent()).map(|h| h.join("plugins")));
+    verify_static_with_plugins(
+        cfg_val,
+        policy,
+        env_path,
+        skills_dir,
+        derived_plugins.as_deref(),
+    )
+}
+
+pub fn verify_static_with_plugins(
+    cfg_val: &Value,
+    policy: &RuntimePolicy,
+    env_path: Option<&Path>,
+    skills_dir: Option<&Path>,
+    plugins_dir: Option<&Path>,
+) -> (i32, Vec<Finding>) {
     let mut findings = Vec::new();
     let Some(cfg) = cfg_val.as_object() else {
         findings.push(make_finding(
@@ -549,6 +569,13 @@ pub fn verify_static(
     findings.extend(crate::cadence_contract::check_live_cadence(
         cfg,
         &policy.live_cadence,
+    ));
+
+    // Layer 1G: Fleet-wide skill-routing bounds & plugin hook presence
+    findings.extend(crate::skill_routing_contract::check_skill_routing(
+        cfg,
+        &policy.skill_routing,
+        plugins_dir,
     ));
 
     let exit_code = if findings.iter().any(|f| f.severity == "error") {

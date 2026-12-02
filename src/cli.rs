@@ -19,7 +19,7 @@ use crate::project_cli::{
     handle_audit, handle_check, handle_eval_rules, handle_guide, handle_init, handle_review,
 };
 use crate::report::{format_human, write_state_atomic};
-use crate::static_check::verify_static;
+use crate::static_check::verify_static_with_plugins;
 use crate::workflow_cli::{dispatch_workflow, WorkflowCommand};
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand};
@@ -341,7 +341,14 @@ fn run_hermes_command(
 
     if cmd == "static" || cmd == "all" {
         let skills_dir = hermes_home.join("skills");
-        let (c, f) = verify_static(&cfg, &policy, Some(&env_path), Some(&skills_dir));
+        let plugins_dir = hermes_home.join("plugins");
+        let (c, f) = verify_static_with_plugins(
+            &cfg,
+            &policy,
+            Some(&env_path),
+            Some(&skills_dir),
+            Some(&plugins_dir),
+        );
         codes.push(c);
         sections.insert(
             "static".into(),

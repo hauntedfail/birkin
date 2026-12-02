@@ -53,6 +53,7 @@ architecture:
         - "src/config_utils.rs"
         - "src/gate_audit.rs"
         - "src/hermes_plugin.rs"
+        - "src/hermes_skill_router.rs"
         - "src/imports_parser.rs"
         - "src/lean_kernel.rs"
         - "src/ledger.rs"
@@ -60,6 +61,7 @@ architecture:
         - "src/prove_cache.rs"
         - "src/rust_ast_imports.rs"
         - "src/script_guard.rs"
+        - "src/skill_routing_contract.rs"
         - "src/surface_audit.rs"
         - "src/typography_audit.rs"
       allowed_dependencies:
@@ -145,7 +147,9 @@ architecture:
         - "src/review_closure.rs"
         - "src/constants.rs"
         - "src/gate_audit.rs"
+        - "src/hermes_skill_router.rs"
         - "src/script_guard.rs"
+        - "src/skill_routing_contract.rs"
         - "src/surface_audit.rs"
         - "src/typography_audit.rs"
         - "src/glob.rs"
@@ -234,7 +238,9 @@ invariants:
         - "src/review_closure.rs"
         - "src/sensors.rs"
         - "src/gate_audit.rs"
+        - "src/hermes_skill_router.rs"
         - "src/script_guard.rs"
+        - "src/skill_routing_contract.rs"
         - "src/surface_audit.rs"
         - "src/guides.rs"
         - "src/pre_tool_guard.rs"
@@ -456,6 +462,24 @@ proofs:
         - BirkinSpec.scriptHygieneAdmitted_unguarded_protected_reg_false
         - BirkinSpec.scriptHygieneAdmitted_crammed_oneliner_false
         - BirkinSpec.scriptHygieneAdmitted_sound
+        - BirkinSpec.skillRoutingAdmitted_desc_too_low_false
+        - BirkinSpec.skillRoutingAdmitted_desc_too_high_false
+        - BirkinSpec.skillRoutingAdmitted_auto_load_excessive_false
+        - BirkinSpec.skillRoutingAdmitted_pre_llm_hook_missing_false
+        - BirkinSpec.skillRoutingAdmitted_post_tool_hook_missing_false
+        - BirkinSpec.skillRoutingAdmitted_sound
+        - BirkinSpec.skillHintEmitted_trivial_false
+        - BirkinSpec.skillHintEmitted_loaded_false
+        - BirkinSpec.skillHintEmitted_budget_full_false
+        - BirkinSpec.skillHintEmitted_sound
+        - BirkinSpec.skillHintBudgetAdmitted_trivial_nonzero_false
+        - BirkinSpec.skillHintBudgetAdmitted_contains_loaded_false
+        - BirkinSpec.skillHintBudgetAdmitted_exceeds_max_false
+        - BirkinSpec.skillHintBudgetAdmitted_sound
+        - BirkinSpec.skillToolGateBlocks_uninstalled_false
+        - BirkinSpec.skillToolGateBlocks_loaded_false
+        - BirkinSpec.skillToolGateBlocks_second_time_false
+        - BirkinSpec.skillToolGateBlocks_iff
 
 workflow:
   enabled_contracts:

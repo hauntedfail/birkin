@@ -374,3 +374,4 @@ pub fn install_claude_hook(settings_path: &Path) -> Result<Value, String> {
 pub use crate::hermes_plugin::{
     install_hermes_plugin, render_hermes_plugin_init_py, render_hermes_plugin_yaml,
 };
+pub use crate::hermes_skill_router::render_hermes_skill_router_py;

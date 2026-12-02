@@ -323,6 +323,45 @@ impl Default for LiveCadencePolicy {
     }
 }
 
+fn default_min_index_desc_limit() -> u32 {
+    120
+}
+
+fn default_max_index_desc_limit() -> u32 {
+    240
+}
+
+fn default_max_auto_load_skills() -> u32 {
+    3
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SkillRoutingPolicy {
+    #[serde(default)]
+    pub enforce_skill_routing: bool,
+    #[serde(default = "default_min_index_desc_limit")]
+    pub min_index_desc_limit: u32,
+    #[serde(default = "default_max_index_desc_limit")]
+    pub max_index_desc_limit: u32,
+    #[serde(default = "default_max_auto_load_skills")]
+    pub max_auto_load_skills: u32,
+    #[serde(default = "default_true")]
+    pub require_plugin_skill_hooks: bool,
+}
+
+impl Default for SkillRoutingPolicy {
+    fn default() -> Self {
+        Self {
+            enforce_skill_routing: false,
+            min_index_desc_limit: default_min_index_desc_limit(),
+            max_index_desc_limit: default_max_index_desc_limit(),
+            max_auto_load_skills: default_max_auto_load_skills(),
+            require_plugin_skill_hooks: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimePolicy {
@@ -346,6 +385,8 @@ pub struct RuntimePolicy {
     pub ui_philosophy: UiPhilosophyPolicy,
     #[serde(default)]
     pub live_cadence: LiveCadencePolicy,
+    #[serde(default)]
+    pub skill_routing: SkillRoutingPolicy,
 }
 
 impl Default for RuntimePolicy {
@@ -361,6 +402,7 @@ impl Default for RuntimePolicy {
             runtime_guards: RuntimeGuardsPolicy::default(),
             ui_philosophy: UiPhilosophyPolicy::default(),
             live_cadence: LiveCadencePolicy::default(),
+            skill_routing: SkillRoutingPolicy::default(),
         }
     }
 }

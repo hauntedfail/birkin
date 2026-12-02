@@ -105,3 +105,11 @@ live_cadence:
   require_tool_progress_enabled: true
   require_long_running_notifications: true
   max_gateway_notify_interval_seconds: 180
+
+skill_routing:
+  # Enforce fleet-wide zero-overhead skill routing bounds and plugin hooks across all hosts.
+  enforce_skill_routing: true
+  min_index_desc_limit: 120
+  max_index_desc_limit: 240
+  max_auto_load_skills: 3
+  require_plugin_skill_hooks: true

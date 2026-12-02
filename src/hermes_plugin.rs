@@ -8,6 +8,7 @@
 //! - Lightweight silent-streak nudge tracking via `on_interim_message` + `transform_tool_result`
 //!   so long silent tool chains are gently prompted to report progress before the final bulk reply.
 
+use crate::hermes_skill_router::render_hermes_skill_router_py;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ pub fn render_hermes_plugin_yaml() -> String {
     concat!(
         "name: birkin\nversion: \"",
         env!("CARGO_PKG_VERSION"),
-        "\"\ndescription: \"Real-time Birkin pre-tool guards, post-edit feedback, pre-verify completion gates, and fleet-wide live-cadence progress defaults.\"\nauthor: hauntedfail\nkind: standalone\nprovides_hooks:\n  - pre_tool_call\n  - transform_tool_result\n  - pre_verify\n  - on_interim_message\n  - on_session_end\n"
+        "\"\ndescription: \"Real-time Birkin pre-tool guards, post-edit feedback, pre-verify completion gates, fleet skill routing, and live-cadence progress defaults.\"\nauthor: hauntedfail\nkind: standalone\nprovides_hooks:\n  - pre_llm_call\n  - pre_tool_call\n  - post_tool_call\n  - transform_tool_result\n  - pre_verify\n  - on_interim_message\n  - on_session_end\n"
     )
     .to_string()
 }
@@ -219,14 +220,73 @@ def on_interim_message(session_id: str = "", turn_id: str = "", **kwargs: Any) -
             state["last_nudge_rounds"] = 0
 
 
+def _load_skill_router() -> Any:
+    try:
+        from . import skill_router as sr
+        return sr
+    except Exception:
+        pass
+    try:
+        import importlib.util as _ilu
+        sr_path = Path(__file__).resolve().parent / "skill_router.py"
+        if sr_path.is_file():
+            spec = _ilu.spec_from_file_location("birkin_skill_router", str(sr_path))
+            if spec and spec.loader:
+                mod = _ilu.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+    except Exception:
+        pass
+    return None
+
+
+_SKILL_ROUTER = _load_skill_router()
+
+
+def on_pre_llm_call(session_id: str = "", user_message: Any = None, conversation_history: Any = None, **kwargs: Any) -> dict[str, str] | None:
+    """Inject compact turn-start hints for relevant installed skills via user sidecar only."""
+    if _SKILL_ROUTER is None:
+        return None
+    try:
+        return _SKILL_ROUTER.on_pre_llm_call(
+            session_id=session_id,
+            user_message=user_message,
+            conversation_history=conversation_history,
+            **kwargs,
+        )
+    except Exception:
+        return None
+
+
+def on_post_tool_call(tool_name: str = "", args: Any = None, result: Any = None, session_id: str = "", **kwargs: Any) -> None:
+    """Track skills loaded via skill_view so the router never re-emits them in the same session."""
+    if _SKILL_ROUTER is None:
+        return
+    try:
+        _SKILL_ROUTER.on_post_tool_call(
+            tool_name=tool_name,
+            args=args,
+            result=result,
+            session_id=session_id,
+            **kwargs,
+        )
+    except Exception:
+        pass
+
+
 def on_session_end(session_id: str = "", **kwargs: Any) -> None:
-    """Evict per-session cadence tracking entries when a session closes."""
+    """Evict per-session cadence and skill-routing state when a session closes."""
     if not session_id:
         return
     with _CADENCE_LOCK:
         stale = [k for k in _CADENCE_STATE if k == session_id or k.startswith(f"{{session_id}}::")]
         for k in stale:
             _CADENCE_STATE.pop(k, None)
+    if _SKILL_ROUTER is not None:
+        try:
+            _SKILL_ROUTER.on_session_end(session_id=session_id)
+        except Exception:
+            pass
 
 
 def _inject_feedback(raw_result: Any, field: str, message: str) -> str | None:
@@ -243,16 +303,25 @@ def _inject_feedback(raw_result: Any, field: str, message: str) -> str | None:
 
 
 def on_pre_tool_call(tool_name: str = "", args: Any = None, **kwargs: Any) -> dict[str, str] | None:
-    """Block unsafe auth-prompt retries, deploy hygiene violations, gate weakening, and host leaks."""
+    """Run one-shot in-process skill gate, then delegate safety guards to Birkin."""
     if tool_name not in _GUARDED_TOOLS:
         return None
     parsed = _parse_args(args)
     if not parsed:
         return None
+    session_id = str(kwargs.get("session_id") or "")
+    if _SKILL_ROUTER is not None:
+        try:
+            gate = _SKILL_ROUTER.check_pre_tool_skill_gate(
+                tool_name=tool_name, args=parsed, session_id=session_id
+            )
+            if gate:
+                return gate
+        except Exception:
+            pass
     birkin_bin = _resolve_bin()
     if not birkin_bin:
         return None
-    session_id = str(kwargs.get("session_id") or "")
     state_dir = str(Path(os.environ.get("TMPDIR") or Path.home() / ".hermes/cache/scratch"))
     try:
         cmd = [birkin_bin, "hook", "pre-tool", "--tool", tool_name, "--json-stdin", "--state-dir", state_dir]
@@ -379,7 +448,9 @@ def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, fina
 
 
 def register(ctx: Any) -> None:
+    ctx.register_hook("pre_llm_call", on_pre_llm_call)
     ctx.register_hook("pre_tool_call", on_pre_tool_call)
+    ctx.register_hook("post_tool_call", on_post_tool_call)
     ctx.register_hook("transform_tool_result", transform_tool_result)
     ctx.register_hook("pre_verify", on_pre_verify)
     ctx.register_hook("on_interim_message", on_interim_message)
@@ -409,6 +480,11 @@ pub fn install_hermes_plugin(plugins_dir: &Path, birkin_bin: Option<&Path>) -> R
         render_hermes_plugin_init_py(&resolved_bin.to_string_lossy()),
     )
     .map_err(|e| format!("Failed writing __init__.py: {e}"))?;
+    fs::write(
+        plugin_dir.join("skill_router.py"),
+        render_hermes_skill_router_py(),
+    )
+    .map_err(|e| format!("Failed writing skill_router.py: {e}"))?;
     Ok(json!({
         "target": "hermes",
         "path": plugin_dir.to_string_lossy(),
