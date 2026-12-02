@@ -17,9 +17,8 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 _INDEX_TTL_SEC = 30.0
 _MAX_TRACKED_SESSIONS = 256
@@ -89,8 +88,7 @@ _TOOL_GATE_RULES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
 )
 
 
-@dataclass(frozen=True)
-class SkillRecord:
+class SkillRecord(NamedTuple):
     name: str
     name_lower: str
     short_desc: str

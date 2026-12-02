@@ -228,11 +228,13 @@ def _load_skill_router() -> Any:
         pass
     try:
         import importlib.util as _ilu
+        import sys as _sys
         sr_path = Path(__file__).resolve().parent / "skill_router.py"
         if sr_path.is_file():
             spec = _ilu.spec_from_file_location("birkin_skill_router", str(sr_path))
             if spec and spec.loader:
                 mod = _ilu.module_from_spec(spec)
+                _sys.modules["birkin_skill_router"] = mod
                 spec.loader.exec_module(mod)
                 return mod
     except Exception:
