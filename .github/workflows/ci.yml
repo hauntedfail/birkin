@@ -29,6 +29,8 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test (unit, integration, and Lean differential oracle)
         run: cargo test
+      - name: Verify policy YAML schema contract
+        run: cargo test --test context_hygiene_and_plugin example_policy_schema_deserializes_and_validates
       - name: Calibrate Birkin rules
         run: cargo run --quiet -- eval-rules
       - name: Run Birkin self-check
@@ -62,7 +64,9 @@ jobs:
       - name: Lint (clippy)
         run: cargo clippy --all-targets -- -D warnings
       - name: Test (Rust unit, Lean kernel, and integration suites)
-        run: cargo test --lib --test project_engine --test parsers_and_verify --test hermes_runtime --test semantic_and_hooks --test git_workflows --test lean_kernel_and_certify --test lean_oracle_diff --test ops_admission
+        run: cargo test --lib --test project_engine --test parsers_and_verify --test hermes_runtime --test semantic_and_hooks --test git_workflows --test lean_kernel_and_certify --test lean_oracle_diff --test ops_admission --test context_hygiene_and_plugin
+      - name: Verify policy YAML schema contract
+        run: cargo test --test context_hygiene_and_plugin example_policy_schema_deserializes_and_validates
       - name: Test (workflow plan and scope contracts backed by birkin-kernel)
         run: cargo test --test workflow_plan_scope --test workflow_scope_paths --test workflow_plan_schema
       - name: Test (authority, stage, and review contracts without Unix-only Sawyer fixtures)

@@ -559,13 +559,18 @@ pub fn verify_static_with_plugins(
         }
     }
 
-    // Layer 1E-1J: Runtime guards, live cadence, skill routing, loop gates, autonomy & verification separation
+    // Layer 1E-1K: Runtime guards, live cadence, skill routing, loop gates, autonomy, verification separation & context hygiene
+    let derived_home = skills_dir
+        .and_then(|p| p.parent())
+        .or_else(|| plugins_dir.and_then(|p| p.parent()))
+        .or_else(|| env_path.and_then(|p| p.parent()));
     findings.extend(crate::gate_audit::check_runtime_guards(cfg, &policy.runtime_guards));
     findings.extend(crate::cadence_contract::check_live_cadence(cfg, &policy.live_cadence));
     findings.extend(crate::skill_routing_contract::check_skill_routing(cfg, &policy.skill_routing, plugins_dir));
     findings.extend(crate::loop_enforcement::check_loop_enforcement_static(&policy.loop_enforcement, plugins_dir));
     findings.extend(crate::autonomy_guard::check_autonomy_guard_static(&policy.autonomy_guard, plugins_dir));
     findings.extend(crate::verification_separation::check_verification_separation_static(&policy.verification_separation));
+    findings.extend(crate::context_hygiene::check_context_hygiene_static(cfg, policy, derived_home, plugins_dir));
 
     let exit_code = if findings.iter().any(|f| f.severity == "error") {
         EXIT_STATIC
