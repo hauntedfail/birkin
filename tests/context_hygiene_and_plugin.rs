@@ -357,10 +357,16 @@ try:
     assert tr and "POLICY_SCHEMA_MISMATCH" in json.loads(tr)["birkin_feedback"]
     assert json.loads(buf2.getvalue().strip())["exit_code"] == 5
 
-    # pre-verify exit 5
+    # pre-verify exit 5 (deterministic: collect a fake repo root from changed_paths)
+    fake_root = Path(sys.argv[2]) / "fake-repo"
+    (fake_root / ".birkin").mkdir(parents=True, exist_ok=True)
+    (fake_root / ".birkin" / "config.yaml").write_text("version: 1\n", encoding="utf-8")
+    changed_file = fake_root / "src" / "lib.rs"
+    changed_file.parent.mkdir(parents=True, exist_ok=True)
+    changed_file.write_text("pub fn a() {}\n", encoding="utf-8")
     buf3 = io.StringIO()
     sys.stderr = buf3
-    pv = mod.on_pre_verify(changed_paths=[], attempt=0, final_response="Completed task cleanly.")
+    pv = mod.on_pre_verify(changed_paths=[str(changed_file)], attempt=0, final_response="Completed task cleanly.")
     assert pv and pv["action"] == "continue" and "POLICY_SCHEMA_MISMATCH" in pv["message"], f"pre_verify={pv}"
     emitted = [ln for ln in buf3.getvalue().splitlines() if ln.strip()]
     assert emitted, "pre_verify emitted no structured schema-mismatch marker"
