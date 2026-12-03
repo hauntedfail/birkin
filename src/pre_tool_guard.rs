@@ -12,7 +12,7 @@
 use crate::gate_audit::{
     extract_verify_like_ci_commands, is_birkin_spec_path, is_public_surface_path,
 };
-use crate::models::RuntimeGuardsPolicy;
+use crate::models::{RuntimeGuardsPolicy, RuntimePolicy};
 use crate::project_models::find_repo_root;
 use crate::script_guard::{check_script_file_hygiene, check_terminal_script_hygiene};
 use regex::Regex;
@@ -496,16 +496,10 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
         let shortcut_re = Regex::new(r"\b(sorry|admit|native_decide)\b").unwrap();
         let axiom_re = Regex::new(r"(?m)^\s*(?:(?:private|protected|local)\s+)*axiom\b").unwrap();
         if let Some(caps) = shortcut_re.captures(&cleaned) {
-            return PreToolDecision::block(
-                "PRETOOL_LEAN_PROOF_SHORTCUT",
-                format!("[birkin pre-tool] Blocked Lean proof shortcut `{}` in {}. Complete the proof using standard kernel axioms only.", &caps[1], path.display()),
-            );
+            return PreToolDecision::block("PRETOOL_LEAN_PROOF_SHORTCUT", format!("[birkin pre-tool] Blocked Lean proof shortcut `{}` in {}. Complete the proof using standard kernel axioms only.", &caps[1], path.display()));
         }
         if axiom_re.is_match(&cleaned) {
-            return PreToolDecision::block(
-                "PRETOOL_LEAN_PROOF_SHORTCUT",
-                format!("[birkin pre-tool] Blocked custom `axiom` declaration in {}. Prove the obligation as a theorem instead.", path.display()),
-            );
+            return PreToolDecision::block("PRETOOL_LEAN_PROOF_SHORTCUT", format!("[birkin pre-tool] Blocked custom `axiom` declaration in {}. Prove the obligation as a theorem instead.", path.display()));
         }
     }
 
@@ -516,13 +510,7 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
         for token in forbid_public_tokens {
             let trimmed = token.trim();
             if !trimmed.is_empty() && content_low.contains(&trimmed.to_ascii_lowercase()) {
-                return PreToolDecision::block(
-                    "PRETOOL_INTERNAL_HOST_EXPOSURE",
-                    format!(
-                        "[birkin pre-tool] Blocked internal infrastructure token (`{trimmed}`) in public/UI file {}. Use role-based product naming instead.",
-                        path.display()
-                    ),
-                );
+                return PreToolDecision::block("PRETOOL_INTERNAL_HOST_EXPOSURE", format!("[birkin pre-tool] Blocked internal infrastructure token (`{trimmed}`) in public/UI file {}. Use role-based product naming instead.", path.display()));
             }
         }
     }
@@ -540,18 +528,13 @@ fn check_file_edit(args: &Value, forbid_public_tokens: &[String]) -> PreToolDeci
 
 /// Evaluate a pre-tool-call event deterministically with full runtime guard policy.
 pub fn evaluate_pre_tool_call_with_policy(
-    tool_name: &str,
-    args: &Value,
-    session_id: Option<&str>,
-    state_dir: Option<&Path>,
-    guards: &RuntimeGuardsPolicy,
-    is_macos: bool,
+    tool_name: &str, args: &Value, session_id: Option<&str>, state_dir: Option<&Path>,
+    guards: &RuntimeGuardsPolicy, is_macos: bool,
 ) -> PreToolDecision {
     match tool_name.trim() {
         "terminal" | "bash" | "run_command" => {
             if let Some(cmd) = extract_str(args, &["command", "cmd", "CommandLine"]) {
-                let wd = extract_str(args, &["workdir", "cwd"]);
-                check_terminal_command(cmd, wd, session_id, state_dir, guards, is_macos)
+                check_terminal_command(cmd, extract_str(args, &["workdir", "cwd"]), session_id, state_dir, guards, is_macos)
             } else {
                 PreToolDecision::allow()
             }
@@ -563,14 +546,29 @@ pub fn evaluate_pre_tool_call_with_policy(
     }
 }
 
+/// Evaluate a pre-tool-call event deterministically with full `RuntimePolicy` (guards + loop gates).
+pub fn evaluate_pre_tool_call_with_runtime_policy(
+    tool_name: &str, args: &Value, session_id: Option<&str>, state_dir: Option<&Path>,
+    policy: &RuntimePolicy, is_macos: bool,
+) -> PreToolDecision {
+    let decision = evaluate_pre_tool_call_with_policy(
+        tool_name, args, session_id, state_dir, &policy.runtime_guards, is_macos,
+    );
+    if decision.is_blocked() {
+        return decision;
+    }
+    if let Some(b) = crate::loop_enforcement::evaluate_loop_pre_tool_args(
+        tool_name, args, session_id, state_dir, policy,
+    ) {
+        return PreToolDecision::block(&b.rule, b.message);
+    }
+    PreToolDecision::allow()
+}
+
 /// Evaluate a pre-tool-call event deterministically before execution (with explicit OS flag).
 pub fn evaluate_pre_tool_call_with_os(
-    tool_name: &str,
-    args: &Value,
-    session_id: Option<&str>,
-    state_dir: Option<&Path>,
-    forbid_public_tokens: &[String],
-    is_macos: bool,
+    tool_name: &str, args: &Value, session_id: Option<&str>, state_dir: Option<&Path>,
+    forbid_public_tokens: &[String], is_macos: bool,
 ) -> PreToolDecision {
     let guards = RuntimeGuardsPolicy {
         forbid_public_surface_tokens: forbid_public_tokens.to_vec(),
@@ -581,18 +579,10 @@ pub fn evaluate_pre_tool_call_with_os(
 
 /// Evaluate a pre-tool-call event deterministically before execution.
 pub fn evaluate_pre_tool_call(
-    tool_name: &str,
-    args: &Value,
-    session_id: Option<&str>,
-    state_dir: Option<&Path>,
+    tool_name: &str, args: &Value, session_id: Option<&str>, state_dir: Option<&Path>,
     forbid_public_tokens: &[String],
 ) -> PreToolDecision {
     evaluate_pre_tool_call_with_os(
-        tool_name,
-        args,
-        session_id,
-        state_dir,
-        forbid_public_tokens,
-        cfg!(target_os = "macos"),
+        tool_name, args, session_id, state_dir, forbid_public_tokens, cfg!(target_os = "macos"),
     )
 }

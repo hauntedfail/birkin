@@ -277,6 +277,7 @@ pub fn audit_gate_integrity(
     verify_like_ci: &[(String, String)],
 ) -> Vec<ProjectFinding> {
     let mut findings = Vec::new();
+    let global_policy = crate::loop_enforcement::load_global_policy_or_default(None);
 
     if !spec.verify.check_ci_parity && !verify_like_ci.is_empty() {
         let mut details = BTreeMap::new();
@@ -332,8 +333,18 @@ pub fn audit_gate_integrity(
         findings.extend(crate::typography_audit::audit_global_web_ui_typography(
             repo_root, spec,
         ));
+        findings.extend(crate::loop_enforcement::audit_global_ui_anti_slop_repo(
+            repo_root,
+            spec,
+            &global_policy.ui_philosophy,
+        ));
     }
 
+    findings.extend(crate::loop_enforcement::audit_global_backend_floor_repo(
+        repo_root,
+        spec,
+        &global_policy.loop_enforcement,
+    ));
     findings.extend(audit_global_public_surface_policy(repo_root, spec));
     findings
 }

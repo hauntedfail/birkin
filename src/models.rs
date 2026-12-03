@@ -262,6 +262,8 @@ pub struct UiPhilosophyPolicy {
     #[serde(default = "default_true")]
     pub forbid_native_dialogs: bool,
     #[serde(default = "default_true")]
+    pub forbid_ai_slop_ui: bool,
+    #[serde(default = "default_true")]
     pub require_visual_entity_media_declarations: bool,
     #[serde(default = "default_visual_entity_route_keywords")]
     pub visual_entity_route_keywords: Vec<String>,
@@ -276,6 +278,7 @@ impl Default for UiPhilosophyPolicy {
             require_design_system_spec: true,
             require_browser_ui_verify: true,
             forbid_native_dialogs: true,
+            forbid_ai_slop_ui: true,
             require_visual_entity_media_declarations: true,
             visual_entity_route_keywords: default_visual_entity_route_keywords(),
             min_visual_media_px: default_min_visual_media_px(),
@@ -362,6 +365,47 @@ impl Default for SkillRoutingPolicy {
     }
 }
 
+fn default_max_inline_edit_files() -> u32 {
+    3
+}
+
+fn default_max_inline_subsystems() -> u32 {
+    2
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LoopEnforcementPolicy {
+    #[serde(default)]
+    pub enforce_loop_gates: bool,
+    #[serde(default = "default_true")]
+    pub require_birkin_spec_on_edit: bool,
+    #[serde(default = "default_true")]
+    pub enforce_orchestration_gate: bool,
+    #[serde(default = "default_max_inline_edit_files")]
+    pub max_inline_edit_files: u32,
+    #[serde(default = "default_max_inline_subsystems")]
+    pub max_inline_subsystems: u32,
+    #[serde(default = "default_true")]
+    pub enforce_global_backend_floor: bool,
+    #[serde(default = "default_true")]
+    pub require_plugin_loop_hooks: bool,
+}
+
+impl Default for LoopEnforcementPolicy {
+    fn default() -> Self {
+        Self {
+            enforce_loop_gates: false,
+            require_birkin_spec_on_edit: true,
+            enforce_orchestration_gate: true,
+            max_inline_edit_files: default_max_inline_edit_files(),
+            max_inline_subsystems: default_max_inline_subsystems(),
+            enforce_global_backend_floor: true,
+            require_plugin_loop_hooks: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimePolicy {
@@ -387,6 +431,8 @@ pub struct RuntimePolicy {
     pub live_cadence: LiveCadencePolicy,
     #[serde(default)]
     pub skill_routing: SkillRoutingPolicy,
+    #[serde(default)]
+    pub loop_enforcement: LoopEnforcementPolicy,
 }
 
 impl Default for RuntimePolicy {
@@ -403,6 +449,7 @@ impl Default for RuntimePolicy {
             ui_philosophy: UiPhilosophyPolicy::default(),
             live_cadence: LiveCadencePolicy::default(),
             skill_routing: SkillRoutingPolicy::default(),
+            loop_enforcement: LoopEnforcementPolicy::default(),
         }
     }
 }
