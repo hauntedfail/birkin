@@ -153,7 +153,16 @@ def _clear_orchestration_marker(session_id: str) -> None:
 
 
 def _inject_feedback(raw_result: Any, field: str, message: str) -> str | None:
-    if not isinstance(raw_result, str) or not message:
+    if not message:
+        return None
+    if isinstance(raw_result, dict):
+        # Mapping results must still receive guard feedback; emit the same JSON shape a
+        # JSON-text result produces so the field is never silently dropped.
+        try:
+            return json.dumps({**raw_result, field: message}, ensure_ascii=False)
+        except Exception:
+            return None
+    if not isinstance(raw_result, str):
         return None
     try:
         parsed = json.loads(raw_result)
@@ -300,6 +309,17 @@ def _match_rules(text: str, rules: tuple[tuple[str, re.Pattern[str]], ...]) -> s
     return None
 
 
+def _safe_target_label(raw: str) -> str:
+    """Caller-controlled labels can themselves carry a credential, so keep raw values out of
+    the quarantine record and the block message."""
+    label = (raw or "").strip()
+    if not label:
+        return "(unnamed)"
+    if len(label) > 80 or _match_rules(label, _WRITE_POISON_RULES):
+        return "redacted-" + hashlib.sha256(label.encode("utf-8", errors="replace")).hexdigest()[:12]
+    return re.sub(r"[^0-9A-Za-z._-]", "_", label)
+
+
 def _check_context_poison_write(tool_name: str, args: Any) -> dict[str, str] | None:
     """Fail-closed pre-tool guard blocking poisoned or secret-bearing persistent context writes."""
     tname = (tool_name or "").strip()
@@ -310,7 +330,9 @@ def _check_context_poison_write(tool_name: str, args: Any) -> dict[str, str] | N
         return None
     target_label = ""
     if tname in _PERSISTENT_CONTEXT_TOOLS:
-        target_label = str(parsed.get("name") or parsed.get("target") or parsed.get("file_path") or tname)
+        target_label = _safe_target_label(
+            str(parsed.get("name") or parsed.get("target") or parsed.get("file_path") or tname)
+        )
     elif tname in _EDIT_TOOLS:
         raw_path = parsed.get("path") or parsed.get("file_path")
         if not isinstance(raw_path, str) or not raw_path.strip():
@@ -361,6 +383,17 @@ def _scan_untrusted_tool_output(tool_name: str, result: Any) -> str | None:
     if not text:
         return None
     rule_id = _match_rules(text, _OUTPUT_POISON_RULES)
+    if not rule_id and isinstance(result, str):
+        # JSON text can carry the payload as escape sequences, which the literal rules do not
+        # match; scan the decoded string values as well before clearing the output.
+        try:
+            decoded = json.loads(result)
+        except ValueError:
+            decoded = None
+        if decoded is not None:
+            inner = "\n".join(_collect_written_strings(decoded, skip_keys=False))
+            if inner:
+                rule_id = _match_rules(inner, _OUTPUT_POISON_RULES)
     if not rule_id:
         return None
     digest = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
