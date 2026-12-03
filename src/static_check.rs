@@ -559,36 +559,13 @@ pub fn verify_static_with_plugins(
         }
     }
 
-    // Layer 1E: Runtime execution guard invariants
-    findings.extend(crate::gate_audit::check_runtime_guards(
-        cfg,
-        &policy.runtime_guards,
-    ));
-
-    // Layer 1F: Fleet-wide live-cadence responsiveness invariants
-    findings.extend(crate::cadence_contract::check_live_cadence(
-        cfg,
-        &policy.live_cadence,
-    ));
-
-    // Layer 1G: Fleet-wide skill-routing bounds & plugin hook presence
-    findings.extend(crate::skill_routing_contract::check_skill_routing(
-        cfg,
-        &policy.skill_routing,
-        plugins_dir,
-    ));
-
-    // Layer 1H: Fleet-wide agent-loop enforcement bounds & plugin hooks
-    findings.extend(crate::loop_enforcement::check_loop_enforcement_static(
-        &policy.loop_enforcement,
-        plugins_dir,
-    ));
-
-    // Layer 1I: Fleet-wide autonomy stop-guard bounds & rewind plugin hooks
-    findings.extend(crate::autonomy_guard::check_autonomy_guard_static(
-        &policy.autonomy_guard,
-        plugins_dir,
-    ));
+    // Layer 1E-1J: Runtime guards, live cadence, skill routing, loop gates, autonomy & verification separation
+    findings.extend(crate::gate_audit::check_runtime_guards(cfg, &policy.runtime_guards));
+    findings.extend(crate::cadence_contract::check_live_cadence(cfg, &policy.live_cadence));
+    findings.extend(crate::skill_routing_contract::check_skill_routing(cfg, &policy.skill_routing, plugins_dir));
+    findings.extend(crate::loop_enforcement::check_loop_enforcement_static(&policy.loop_enforcement, plugins_dir));
+    findings.extend(crate::autonomy_guard::check_autonomy_guard_static(&policy.autonomy_guard, plugins_dir));
+    findings.extend(crate::verification_separation::check_verification_separation_static(&policy.verification_separation));
 
     let exit_code = if findings.iter().any(|f| f.severity == "error") {
         EXIT_STATIC
