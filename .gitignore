@@ -3,6 +3,7 @@ lean/.lake/
 .DS_Store
 .claude/settings.local.json*
 .birkin/ledger/
+plans/
 __pycache__/
 *.py[cod]
 .pytest_cache/

@@ -392,7 +392,7 @@ pub fn audit_ui_philosophy_contract(
             details,
         });
     }
-    if policy.require_browser_ui_verify && !has_ui_verify {
+    if policy.require_browser_ui_verify && !policy.headless_host && !has_ui_verify {
         let mut details = BTreeMap::new();
         details.insert("detected_via".into(), json!(ui_evidence));
         findings.push(ProjectFinding {

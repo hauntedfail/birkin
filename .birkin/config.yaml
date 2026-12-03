@@ -52,7 +52,9 @@ architecture:
         - "src/autonomy_guard.rs"
         - "src/cadence_contract.rs"
         - "src/config_utils.rs"
+        - "src/context_hygiene.rs"
         - "src/gate_audit.rs"
+        - "src/hermes_context_guard.rs"
         - "src/hermes_plugin.rs"
         - "src/hermes_skill_router.rs"
         - "src/hermes_stagnation.rs"
@@ -151,7 +153,9 @@ architecture:
         - "src/stage_contract.rs"
         - "src/review_closure.rs"
         - "src/constants.rs"
+        - "src/context_hygiene.rs"
         - "src/gate_audit.rs"
+        - "src/hermes_context_guard.rs"
         - "src/hermes_skill_router.rs"
         - "src/hermes_stagnation.rs"
         - "src/script_guard.rs"
@@ -243,10 +247,12 @@ invariants:
       globs:
         - "src/authority_contract.rs"
         - "src/autonomy_guard.rs"
+        - "src/context_hygiene.rs"
         - "src/stage_contract.rs"
         - "src/review_closure.rs"
         - "src/sensors.rs"
         - "src/gate_audit.rs"
+        - "src/hermes_context_guard.rs"
         - "src/hermes_skill_router.rs"
         - "src/hermes_stagnation.rs"
         - "src/script_guard.rs"
@@ -542,6 +548,25 @@ proofs:
         - BirkinSpec.leanSemanticAuditAdmitted_sound
         - BirkinSpec.selectiveParallelSearchActivated_routine_first_pass_false
         - BirkinSpec.selectiveParallelSearchActivated_sound
+        - BirkinSpec.contextHygienePolicyAdmitted_disabled_true
+        - BirkinSpec.contextHygienePolicyAdmitted_memory_too_small_false
+        - BirkinSpec.contextHygienePolicyAdmitted_memory_too_large_false
+        - BirkinSpec.contextHygienePolicyAdmitted_compression_threshold_too_high_false
+        - BirkinSpec.contextHygienePolicyAdmitted_msg_limit_too_low_false
+        - BirkinSpec.contextHygienePolicyAdmitted_msg_limit_too_high_false
+        - BirkinSpec.contextHygienePolicyAdmitted_sound
+        - BirkinSpec.contextWritePoisonBlocked_non_persistent_false
+        - BirkinSpec.contextWritePoisonBlocked_clean_false
+        - BirkinSpec.contextWritePoisonBlocked_prompt_injection_true
+        - BirkinSpec.contextWritePoisonBlocked_raw_secret_true
+        - BirkinSpec.contextWritePoisonBlocked_forged_approval_true
+        - BirkinSpec.contextWritePoisonBlocked_iff
+        - BirkinSpec.contextRuntimeConfigAdmitted_threshold_exceeded_false
+        - BirkinSpec.contextRuntimeConfigAdmitted_msg_limit_zero_false
+        - BirkinSpec.contextRuntimeConfigAdmitted_msg_limit_exceeded_false
+        - BirkinSpec.contextRuntimeConfigAdmitted_aux_unseparated_false
+        - BirkinSpec.contextRuntimeConfigAdmitted_poison_guard_missing_false
+        - BirkinSpec.contextRuntimeConfigAdmitted_sound
 
 workflow:
   enabled_contracts:

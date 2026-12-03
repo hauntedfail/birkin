@@ -95,6 +95,8 @@ ui_philosophy:
     - "gallery"
     - "media"
   min_visual_media_px: 64
+  # Declare true on headless Linux VPS hosts with no browser runtime to avoid cross-host drift.
+  headless_host: false
 
 live_cadence:
   # Enforce incremental streaming, interim commentary, and bounded heartbeat intervals across all hosts.
@@ -152,3 +154,20 @@ verification_separation:
   # Require minimum mutation kill-rate floor (0.50..=1.00) when running falsification gates.
   require_mutation_kill_floor: true
   min_mutation_kill_rate: 0.80
+
+context_hygiene:
+  # Enforce bounded context budgets, compression limits, auxiliary separation, and poison guards.
+  enforce_context_hygiene: true
+  # Max byte budgets for injected host context files and state database.
+  max_memory_file_bytes: 2600
+  max_user_file_bytes: 3200
+  max_soul_file_bytes: 8192
+  max_skills_snapshot_bytes: 120000
+  max_state_db_mb: 300
+  # Bound compression.threshold (0.15..=0.90) and compression.hygiene_hard_message_limit (50..=2000).
+  max_compression_threshold: 0.50
+  max_hygiene_hard_message_limit: 400
+  # Require lightweight auxiliary models (compression, title_generation) separate from model.default.
+  require_auxiliary_model_separation: true
+  # Require in-process context-poisoning guard markers in ~/.hermes/plugins/birkin/__init__.py.
+  require_context_poison_guard: true

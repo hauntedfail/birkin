@@ -16,41 +16,15 @@ pub struct Finding {
     pub details: BTreeMap<String, Value>,
 }
 
-fn default_error_severity() -> String {
-    "error".to_string()
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_version() -> u32 {
-    1
-}
-
-fn default_forbidden_patterns() -> Vec<String> {
-    vec!["*opus*".to_string(), "*claude-opus*".to_string()]
-}
-
-fn default_threshold_min() -> f64 {
-    0.1
-}
-
-fn default_threshold_max() -> f64 {
-    0.95
-}
-
-fn default_live_timeout() -> f64 {
-    10.0
-}
-
+fn default_error_severity() -> String { "error".to_string() }
+fn default_true() -> bool { true }
+fn default_version() -> u32 { 1 }
+fn default_forbidden_patterns() -> Vec<String> { vec!["*opus*".to_string(), "*claude-opus*".to_string()] }
+fn default_threshold_min() -> f64 { 0.1 }
+fn default_threshold_max() -> f64 { 0.95 }
+fn default_live_timeout() -> f64 { 10.0 }
 fn default_skill_patterns() -> Vec<String> {
-    vec![
-        "*-hub".to_string(),
-        "*-hub-*".to_string(),
-        "hub".to_string(),
-        "*software-process*".to_string(),
-    ]
+    vec!["*-hub".into(), "*-hub-*".into(), "hub".into(), "*software-process*".into()]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -269,6 +243,8 @@ pub struct UiPhilosophyPolicy {
     pub visual_entity_route_keywords: Vec<String>,
     #[serde(default = "default_min_visual_media_px")]
     pub min_visual_media_px: u32,
+    #[serde(default)]
+    pub headless_host: bool,
 }
 
 impl Default for UiPhilosophyPolicy {
@@ -282,6 +258,7 @@ impl Default for UiPhilosophyPolicy {
             require_visual_entity_media_declarations: true,
             visual_entity_route_keywords: default_visual_entity_route_keywords(),
             min_visual_media_px: default_min_visual_media_px(),
+            headless_host: false,
         }
     }
 }
@@ -483,6 +460,56 @@ impl Default for VerificationSeparationPolicy {
     }
 }
 
+fn default_max_memory_file_bytes() -> usize { 2600 }
+fn default_max_user_file_bytes() -> usize { 3200 }
+fn default_max_soul_file_bytes() -> usize { 8192 }
+fn default_max_skills_snapshot_bytes() -> usize { 120000 }
+fn default_max_state_db_mb() -> u64 { 300 }
+fn default_max_compression_threshold() -> f64 { 0.50 }
+fn default_max_hygiene_hard_message_limit() -> u32 { 400 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ContextHygienePolicy {
+    #[serde(default)]
+    pub enforce_context_hygiene: bool,
+    #[serde(default = "default_max_memory_file_bytes")]
+    pub max_memory_file_bytes: usize,
+    #[serde(default = "default_max_user_file_bytes")]
+    pub max_user_file_bytes: usize,
+    #[serde(default = "default_max_soul_file_bytes")]
+    pub max_soul_file_bytes: usize,
+    #[serde(default = "default_max_skills_snapshot_bytes")]
+    pub max_skills_snapshot_bytes: usize,
+    #[serde(default = "default_max_state_db_mb")]
+    pub max_state_db_mb: u64,
+    #[serde(default = "default_max_compression_threshold")]
+    pub max_compression_threshold: f64,
+    #[serde(default = "default_max_hygiene_hard_message_limit")]
+    pub max_hygiene_hard_message_limit: u32,
+    #[serde(default)]
+    pub require_auxiliary_model_separation: bool,
+    #[serde(default)]
+    pub require_context_poison_guard: bool,
+}
+
+impl Default for ContextHygienePolicy {
+    fn default() -> Self {
+        Self {
+            enforce_context_hygiene: false,
+            max_memory_file_bytes: default_max_memory_file_bytes(),
+            max_user_file_bytes: default_max_user_file_bytes(),
+            max_soul_file_bytes: default_max_soul_file_bytes(),
+            max_skills_snapshot_bytes: default_max_skills_snapshot_bytes(),
+            max_state_db_mb: default_max_state_db_mb(),
+            max_compression_threshold: default_max_compression_threshold(),
+            max_hygiene_hard_message_limit: default_max_hygiene_hard_message_limit(),
+            require_auxiliary_model_separation: false,
+            require_context_poison_guard: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimePolicy {
@@ -514,6 +541,8 @@ pub struct RuntimePolicy {
     pub autonomy_guard: AutonomyGuardPolicy,
     #[serde(default)]
     pub verification_separation: VerificationSeparationPolicy,
+    #[serde(default)]
+    pub context_hygiene: ContextHygienePolicy,
 }
 
 impl Default for RuntimePolicy {
@@ -533,6 +562,7 @@ impl Default for RuntimePolicy {
             loop_enforcement: LoopEnforcementPolicy::default(),
             autonomy_guard: AutonomyGuardPolicy::default(),
             verification_separation: VerificationSeparationPolicy::default(),
+            context_hygiene: ContextHygienePolicy::default(),
         }
     }
 }
