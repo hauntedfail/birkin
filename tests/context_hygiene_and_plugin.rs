@@ -326,7 +326,9 @@ try:
     resolved = mod._resolve_git_bin()
     assert resolved == fake_good, f"expected {fake_good}, got {resolved}"
     env_map = mod._birkin_subprocess_env()
-    assert env_map is not None and env_map["PATH"].startswith(str(Path(fake_good).parent))
+    # Compare separator-agnostically: os.sep still reflects the verifying host.
+    assert env_map is not None
+    assert env_map["PATH"].replace("\\", "/").startswith("C:/Program Files/Git/cmd")
     # Only ucrt64 exists -> returns None (never returns broken ucrt64 shim)
     mod.shutil.which = lambda n: r"C:\msys64\ucrt64\bin\git"
     mod.os.path.isfile = lambda p: p == r"C:\msys64\ucrt64\bin\git"
