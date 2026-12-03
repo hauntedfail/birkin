@@ -362,7 +362,9 @@ proofs:
 #[test]
 fn hermes_plugin_pre_verify_handles_dirty_cwd_and_fail_closed_exceptions() {
     let rendered = render_hermes_plugin_init_py("/usr/local/bin/birkin");
-    assert!(rendered.contains("git\", \"-C\", str(cwd_root), \"status\", \"--porcelain\""));
+    // v0.8.3 invokes the resolved git binary instead of a bare `git` name.
+    assert!(rendered.contains("[git_bin, \"-C\", str(cwd_root), \"status\", \"--porcelain\"]"));
+    assert!(rendered.contains("executable git binary not found"));
     assert!(rendered.contains("git status failed"));
     assert!(rendered.contains("git status inspection failed"));
     assert!(rendered.contains("Birkin pre-complete hook failed"));
