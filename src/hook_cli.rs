@@ -12,7 +12,7 @@ use crate::hooks::{
     extract_claude_edited_paths, format_llm_feedback, read_claude_stdin_payload,
     run_post_edit_hook, run_pre_commit_hook,
 };
-use crate::ledger::{append_receipt, verify_receipts_for_current_state};
+use crate::ledger::{append_receipt, git_revision_state, verify_receipts_for_current_state};
 use crate::pre_tool_guard::evaluate_pre_tool_call_with_runtime_policy;
 use crate::project_init::detect_project_spec;
 use crate::project_models::{find_repo_root, find_spec_file, load_project_spec, ProjectSpec};
@@ -425,10 +425,7 @@ pub fn handle_hook_pre_complete(
 
     let hook_started = std::time::Instant::now();
     let hook_budget = std::time::Duration::from_secs(20);
-    'repo_checks: {
-        if response_only {
-            break 'repo_checks;
-        }
+    if !response_only {
         let (repo_root, spec) = match load_or_detect_spec(path) {
             Ok(v) => v,
             Err(e) => {
@@ -436,6 +433,7 @@ pub fn handle_hook_pre_complete(
                 return EXIT_TOOL_ERROR;
             }
         };
+        let mut skip_default_receipts = false;
         if find_spec_file(&repo_root).is_none() {
             let global_policy = load_global_policy_or_default(None);
             if global_policy.loop_enforcement.enforce_loop_gates {
@@ -446,24 +444,45 @@ pub fn handle_hook_pre_complete(
                     return EXIT_STATIC;
                 }
             } else {
-                break 'repo_checks;
+                skip_default_receipts = true;
             }
         }
-        let mut reqs: Vec<String> = require
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if auto_proofs && spec_has_declared_proofs(&spec) && !reqs.iter().any(|r| r == "prove") {
+        let mut reqs: Vec<String> = if skip_default_receipts {
+            Vec::new()
+        } else {
+            require
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
+        if !skip_default_receipts
+            && auto_proofs
+            && spec_has_declared_proofs(&spec)
+            && !reqs.iter().any(|r| r == "prove")
+        {
             reqs.push("prove".to_string());
         }
-        let res = verify_receipts_for_current_state(&repo_root, &spec, &reqs, require_clean);
-        if res["status"] != "PASS" {
-            eprintln!(
-                "[birkin] Missing passing receipts for exact current revision: missing={}\n{}",
-                res["missing"], SELF_CONTAINED_HANDOFF_CONTRACT
-            );
-            return EXIT_STATIC;
+        if !skip_default_receipts {
+            let res = verify_receipts_for_current_state(&repo_root, &spec, &reqs, require_clean);
+            if res["status"] != "PASS" {
+                eprintln!(
+                    "[birkin] Missing passing receipts for exact current revision: missing={}\n{}",
+                    res["missing"], SELF_CONTAINED_HANDOFF_CONTRACT
+                );
+                return EXIT_STATIC;
+            }
+        } else if require_clean {
+            let rev = git_revision_state(&repo_root, None);
+            if rev.tree_digest.is_none() || rev.git_dirty {
+                let reason = if rev.tree_digest.is_none() {
+                    "Cannot snapshot working tree"
+                } else {
+                    "Working tree is dirty while --require-clean is set"
+                };
+                eprintln!("[birkin] {reason}\n{SELF_CONTAINED_HANDOFF_CONTRACT}");
+                return EXIT_STATIC;
+            }
         }
         let delivery_required = match resolve_delivery_policy(&spec, None) {
             Ok((required, _)) => required,

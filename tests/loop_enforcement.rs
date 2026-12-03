@@ -35,81 +35,32 @@ fn make_git_repo(root: &Path, initialized: bool) {
     fs::create_dir_all(root.join(".git")).unwrap();
     if initialized {
         fs::create_dir_all(root.join(".birkin")).unwrap();
-        fs::write(
-            root.join(".birkin/config.yaml"),
-            "version: 1\nproject:\n  name: demo\n  languages: [rust]\n",
-        )
-        .unwrap();
+        fs::write(root.join(".birkin/config.yaml"), "version: 1\nproject:\n  name: demo\n  languages: [rust]\n").unwrap();
     }
 }
 
-fn write_args(path: &Path, content: &str) -> Value {
-    json!({ "path": path.to_string_lossy().into_owned(), "content": content })
-}
+fn write_args(path: &Path, content: &str) -> Value { json!({ "path": path.to_string_lossy().into_owned(), "content": content }) }
 
-fn eval_write(
-    path: &Path,
-    content: &str,
-    sid: Option<&str>,
-    state_dir: &Path,
-    policy: &RuntimePolicy,
-) -> PreToolDecision {
-    evaluate_pre_tool_call_with_runtime_policy(
-        "write_file",
-        &write_args(path, content),
-        sid,
-        Some(state_dir),
-        policy,
-        false,
-    )
+fn eval_write(path: &Path, content: &str, sid: Option<&str>, state_dir: &Path, policy: &RuntimePolicy) -> PreToolDecision {
+    evaluate_pre_tool_call_with_runtime_policy("write_file", &write_args(path, content), sid, Some(state_dir), policy, false)
 }
 
 fn write_temp_policy_yaml(dir: &Path) -> PathBuf {
     let path = dir.join("birkin-policy.yaml");
-    fs::write(
-        &path,
-        concat!(
-            "version: 1\n",
-            "ui_philosophy:\n",
-            "  enforce_global_ui_philosophy: true\n",
-            "  forbid_ai_slop_ui: true\n",
-            "  forbid_native_dialogs: true\n",
-            "loop_enforcement:\n",
-            "  enforce_loop_gates: true\n",
-            "  require_birkin_spec_on_edit: true\n",
-            "  enforce_orchestration_gate: true\n",
-            "  max_inline_edit_files: 3\n",
-            "  max_inline_subsystems: 2\n",
-            "  enforce_global_backend_floor: true\n",
-            "  require_plugin_loop_hooks: true\n",
-        ),
-    )
-    .unwrap();
+    fs::write(&path, "version: 1\nui_philosophy:\n  enforce_global_ui_philosophy: true\n  forbid_ai_slop_ui: true\n  forbid_native_dialogs: true\nloop_enforcement:\n  enforce_loop_gates: true\n  require_birkin_spec_on_edit: true\n  enforce_orchestration_gate: true\n  max_inline_edit_files: 3\n  max_inline_subsystems: 2\n  enforce_global_backend_floor: true\n  require_plugin_loop_hooks: true\n").unwrap();
     path
 }
 
 fn minimal_valid_hermes_cfg() -> Value {
     json!({
         "model": { "provider": "custom", "default": "group/demo", "base_url": "http://127.0.0.1:3425/v1" },
-        "providers": {
-            "custom": {
-                "base_url": "http://127.0.0.1:3425/v1",
-                "api_key": "test-key",
-                "models": { "group/demo": { "context_length": 128000 } }
-            }
-        },
-        "fallback_providers": [],
-        "compression": { "enabled": true, "threshold": 0.75, "target_ratio": 0.50 }
+        "providers": { "custom": { "base_url": "http://127.0.0.1:3425/v1", "api_key": "test-key", "models": { "group/demo": { "context_length": 128000 } } } },
+        "fallback_providers": [], "compression": { "enabled": true, "threshold": 0.75, "target_ratio": 0.50 }
     })
 }
 
 fn assert_contains_all(haystack: &str, needles: &[&str], label: &str) {
-    for needle in needles {
-        assert!(
-            haystack.contains(needle),
-            "expected `{needle}` in {label}, got:\n{haystack}"
-        );
-    }
+    for needle in needles { assert!(haystack.contains(needle), "expected `{needle}` in {label}, got:\n{haystack}"); }
 }
 
 #[test]
@@ -313,55 +264,32 @@ fn cli_hooks_enforce_unspecced_repo_ui_and_backend_gates() {
     fs::write(&py_file, "def fetch(url):\n    return requests.get(url)\n").unwrap();
 
     let bin = env!("CARGO_BIN_EXE_birkin");
-    let expected = [
-        "UNINITIALIZED_BIRKIN_REPO",
-        "UI_GLOBAL_SLOP_CIRCLE_INDICATOR",
-        "BACKEND_HTTP_NO_TIMEOUT",
-    ];
+    let expected = ["UNINITIALIZED_BIRKIN_REPO", "UI_GLOBAL_SLOP_CIRCLE_INDICATOR", "BACKEND_HTTP_NO_TIMEOUT"];
 
     // 1. post-edit hook on unspecced repo files blocks and surfaces spec + UI + backend findings.
-    let post_edit = Command::new(bin)
-        .args(["hook", "post-edit", "--block-on-error", "--files"])
-        .arg(&svelte_file)
-        .arg(&py_file)
-        .env("BIRKIN_POLICY_PATH", &policy_path)
-        .env_remove("HERMES_SUBAGENT")
-        .output()
-        .unwrap();
+    let post_edit = Command::new(bin).args(["hook", "post-edit", "--block-on-error", "--files"]).arg(&svelte_file).arg(&py_file)
+        .env("BIRKIN_POLICY_PATH", &policy_path).env_remove("HERMES_SUBAGENT").output().unwrap();
     assert!(!post_edit.status.success(), "expected post-edit non-zero exit");
     let post_out = format!("{}\n{}", String::from_utf8_lossy(&post_edit.stdout), String::from_utf8_lossy(&post_edit.stderr));
     assert_contains_all(&post_out, &expected, "post-edit output");
 
     // 2. pre-complete hook on unspecced repo blocks and surfaces spec + UI + backend findings.
-    let pre_complete = Command::new(bin)
-        .args(["hook", "pre-complete"])
-        .arg(&repo)
-        .env("BIRKIN_POLICY_PATH", &policy_path)
-        .env_remove("HERMES_SUBAGENT")
-        .output()
-        .unwrap();
+    let pre_complete = Command::new(bin).args(["hook", "pre-complete"]).arg(&repo)
+        .env("BIRKIN_POLICY_PATH", &policy_path).env_remove("HERMES_SUBAGENT").output().unwrap();
     assert!(!pre_complete.status.success(), "expected pre-complete non-zero exit");
     let complete_out = format!("{}\n{}", String::from_utf8_lossy(&pre_complete.stdout), String::from_utf8_lossy(&pre_complete.stderr));
     assert_contains_all(&complete_out, &expected, "pre-complete output");
 
     // 3. pre-tool hook blocks production edit with PRETOOL_UNINITIALIZED_BIRKIN_REPO and allows .birkin/config.yaml.
     let prod_args = write_args(&repo.join("src/new.rs"), "pub fn x() {}\n").to_string();
-    let pre_tool_block = Command::new(bin)
-        .args(["hook", "pre-tool", "--tool", "write_file", "--args", &prod_args, "--policy"])
-        .arg(&policy_path)
-        .env_remove("HERMES_SUBAGENT")
-        .output()
-        .unwrap();
+    let pre_tool_block = Command::new(bin).args(["hook", "pre-tool", "--tool", "write_file", "--args", &prod_args, "--policy"])
+        .arg(&policy_path).env_remove("HERMES_SUBAGENT").output().unwrap();
     assert!(!pre_tool_block.status.success(), "expected pre-tool non-zero exit");
     assert_contains_all(&String::from_utf8_lossy(&pre_tool_block.stdout), &["PRETOOL_UNINITIALIZED_BIRKIN_REPO"], "pre-tool stdout");
 
     let boot_args = write_args(&repo.join(".birkin/config.yaml"), "version: 1\n").to_string();
-    let pre_tool_ok = Command::new(bin)
-        .args(["hook", "pre-tool", "--tool", "write_file", "--args", &boot_args, "--policy"])
-        .arg(&policy_path)
-        .env_remove("HERMES_SUBAGENT")
-        .output()
-        .unwrap();
+    let pre_tool_ok = Command::new(bin).args(["hook", "pre-tool", "--tool", "write_file", "--args", &boot_args, "--policy"])
+        .arg(&policy_path).env_remove("HERMES_SUBAGENT").output().unwrap();
     assert!(pre_tool_ok.status.success(), "expected pre-tool exit 0 on bootstrap file");
 }
 
@@ -370,35 +298,20 @@ fn static_check_validates_loop_enforcement_bounds_and_plugin_hooks() {
     let tmp = TempDir::new().unwrap();
     let plugins_dir = tmp.path().join("plugins");
     fs::create_dir_all(plugins_dir.join("birkin")).unwrap();
-
-    // Negative: invalid file/subsystem bounds and incomplete plugin hooks.
     fs::write(plugins_dir.join("birkin/plugin.yaml"), "name: birkin\nprovides_hooks:\n  - pre_tool_call\n").unwrap();
     let mut bad_policy = enabled_loop_policy();
     bad_policy.loop_enforcement.max_inline_edit_files = 0;
     bad_policy.loop_enforcement.max_inline_subsystems = 1;
-
-    let expected_rules = [
-        "POLICY_LOOP_MAX_FILES_INVALID",
-        "POLICY_LOOP_MAX_SUBSYSTEMS_INVALID",
-        "POLICY_LOOP_PLUGIN_HOOK_MISSING",
-    ];
+    let expected_rules = ["POLICY_LOOP_MAX_FILES_INVALID", "POLICY_LOOP_MAX_SUBSYSTEMS_INVALID", "POLICY_LOOP_PLUGIN_HOOK_MISSING"];
     let direct = check_loop_enforcement_static(&bad_policy.loop_enforcement, Some(&plugins_dir));
-    for rule in expected_rules {
-        assert!(direct.iter().any(|f| f.rule == rule), "missing `{rule}` in {direct:?}");
-    }
-
+    for rule in expected_rules { assert!(direct.iter().any(|f| f.rule == rule), "missing `{rule}` in {direct:?}"); }
     let cfg = minimal_valid_hermes_cfg();
     let (code, findings) = verify_static_with_plugins(&cfg, &bad_policy, None, None, Some(&plugins_dir));
     assert_eq!(code, EXIT_STATIC);
-    for rule in expected_rules {
-        assert!(findings.iter().any(|f| f.rule == rule), "missing `{rule}` in {findings:?}");
-    }
-
-    // Positive: valid bounds + plugin.yaml declaring pre_tool_call, post_tool_call, pre_verify.
+    for rule in expected_rules { assert!(findings.iter().any(|f| f.rule == rule), "missing `{rule}` in {findings:?}"); }
     fs::write(plugins_dir.join("birkin/plugin.yaml"), render_hermes_plugin_yaml()).unwrap();
     let good_policy = enabled_loop_policy();
     assert!(check_loop_enforcement_static(&good_policy.loop_enforcement, Some(&plugins_dir)).is_empty());
-
     let (ok_code, ok_findings) = verify_static_with_plugins(&cfg, &good_policy, None, None, Some(&plugins_dir));
     assert_eq!(ok_code, EXIT_PASS, "expected EXIT_PASS, got {ok_findings:?}");
     assert!(!ok_findings.iter().any(|f| f.rule.starts_with("POLICY_LOOP_")), "got {ok_findings:?}");
@@ -587,4 +500,92 @@ assert not m.exists(), "marker not removed by on_session_end"
         .args(["-c", driver, &plugin_path.to_string_lossy(), &state_dir.to_string_lossy(), sid_fail, &sha256_prefix16(sid_fail), sid_end, &sha256_prefix16(sid_end)])
         .env("TMPDIR", &state_dir).output().unwrap();
     assert!(out.status.success(), "plugin lifecycle check failed:\n{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn review_regressions_pr16_optout_flags_symlinks_staged_budget_and_inline_stubs() {
+    let tmp = TempDir::new().unwrap();
+    let policy = enabled_loop_policy();
+    let state_dir = tmp.path().join("state");
+    let bin = env!("CARGO_BIN_EXE_birkin");
+
+    // 1. Unspecced opt-out repo skips default receipts only; explicit --require-clean / --require-pr-converged / BIRKIN_REQUIRE_PR_LOOP still run.
+    let git_repo = tmp.path().join("real_unspecced");
+    fs::create_dir_all(git_repo.join("src")).unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&git_repo).status().unwrap().success());
+    fs::write(git_repo.join("src/lib.rs"), "pub fn ok() -> u32 { 1 }\n").unwrap();
+    let opt_out = tmp.path().join("optout-explicit.yaml");
+    fs::write(&opt_out, "version: 1\nloop_enforcement:\n  enforce_loop_gates: false\n").unwrap();
+    let run_pc = |extra: &[&str], env_loop: bool| {
+        let mut cmd = Command::new(bin);
+        cmd.args(["hook", "pre-complete"]).arg(&git_repo).args(extra).env("BIRKIN_POLICY_PATH", &opt_out).env_remove("HERMES_SUBAGENT");
+        if env_loop { cmd.env("BIRKIN_REQUIRE_PR_LOOP", "1"); } else { cmd.env_remove("BIRKIN_REQUIRE_PR_LOOP"); }
+        cmd.output().unwrap()
+    };
+    assert_eq!(run_pc(&[], false).status.code(), Some(EXIT_PASS));
+    assert_eq!(run_pc(&["--require-clean"], false).status.code(), Some(EXIT_STATIC));
+    assert!(Command::new("git").args(["add", "src/lib.rs"]).current_dir(&git_repo).status().unwrap().success());
+    assert!(Command::new("git").args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "init"]).current_dir(&git_repo).status().unwrap().success());
+    assert_eq!(run_pc(&["--require-clean"], false).status.code(), Some(EXIT_PASS));
+    assert_eq!(run_pc(&["--require-pr-converged"], false).status.code(), Some(EXIT_STATIC));
+    assert_eq!(run_pc(&[], true).status.code(), Some(EXIT_STATIC));
+
+    // 2. Existing symlink components resolve before `..` collapse; non-existent traversal remains protected.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let (outside, sym_unspec, sym_init) = (tmp.path().join("outside"), tmp.path().join("sym_unspec"), tmp.path().join("sym_init"));
+        fs::create_dir_all(&outside).unwrap();
+        make_git_repo(&sym_unspec, false);
+        fs::create_dir_all(sym_unspec.join("src")).unwrap();
+        symlink(sym_unspec.join("src"), outside.join("link_src")).unwrap();
+        assert_eq!(check_uninitialized_repo_edit(&outside.join("link_src/../app.rs"), &policy.loop_enforcement).unwrap().rule, "PRETOOL_UNINITIALIZED_BIRKIN_REPO");
+        assert_eq!(check_uninitialized_repo_edit(&outside.join("link_src/missing/../../app.rs"), &policy.loop_enforcement).unwrap().rule, "PRETOOL_UNINITIALIZED_BIRKIN_REPO");
+        make_git_repo(&sym_init, true);
+        fs::create_dir_all(sym_init.join("src/auth")).unwrap();
+        fs::create_dir_all(sym_init.join("src/billing")).unwrap();
+        symlink(sym_init.join("src/auth"), outside.join("link_auth")).unwrap();
+        assert!(!eval_write(&outside.join("link_auth/a.rs"), "pub fn a() {}\n", Some("parent-sym"), &state_dir, &policy).is_blocked());
+        assert_eq!(eval_write(&outside.join("link_auth/../billing/b.rs"), "pub fn b() {}\n", Some("parent-sym"), &state_dir, &policy).rule.as_deref(), Some("PRETOOL_ORCHESTRATION_REQUIRED"));
+    }
+
+    // 3. Rejected edits and rejected MultiEdits never mutate or exhaust Gate B budget.
+    let staged_repo = tmp.path().join("staged_repo");
+    make_git_repo(&staged_repo, true);
+    fs::create_dir_all(staged_repo.join("src/auth")).unwrap();
+    for name in ["a.rs", "b.rs", "c.rs"] {
+        assert_eq!(eval_write(&staged_repo.join("src/auth").join(name), "pub fn f() { todo!() }\n", Some("parent-staged-stub"), &state_dir, &policy).rule.as_deref(), Some("PRETOOL_BACKEND_PROD_STUB"));
+    }
+    assert!(!eval_write(&staged_repo.join("src/auth/d.rs"), "pub fn d() {}\n", Some("parent-staged-stub"), &state_dir, &policy).is_blocked());
+    let multi_reject = evaluate_pre_tool_call_with_runtime_policy(
+        "MultiEdit", &json!({ "edits": [
+            { "file_path": staged_repo.join("src/auth/m1.rs").to_string_lossy(), "new_string": "pub fn ok() {}\n" },
+            { "file_path": staged_repo.join("src/auth/m2.rs").to_string_lossy(), "new_string": "pub fn bad() { todo!() }\n" }
+        ]}), Some("parent-staged-multi"), Some(&state_dir), &policy, false,
+    );
+    assert_eq!(multi_reject.rule.as_deref(), Some("PRETOOL_BACKEND_PROD_STUB"));
+    assert!(!eval_write(&staged_repo.join("src/billing/clean.rs"), "pub fn ok() {}\n", Some("parent-staged-multi"), &state_dir, &policy).is_blocked());
+    let multi_sub = evaluate_pre_tool_call_with_runtime_policy(
+        "MultiEdit", &json!({ "edits": [
+            { "file_path": staged_repo.join("src/auth/s1.rs").to_string_lossy(), "new_string": "pub fn a() {}\n" },
+            { "file_path": staged_repo.join("src/billing/s2.rs").to_string_lossy(), "new_string": "pub fn b() {}\n" }
+        ]}), Some("parent-staged-sub"), Some(&state_dir), &policy, false,
+    );
+    assert_eq!(multi_sub.rule.as_deref(), Some("PRETOOL_ORCHESTRATION_REQUIRED"));
+    assert!(!eval_write(&staged_repo.join("src/payments/p1.rs"), "pub fn p() {}\n", Some("parent-staged-sub"), &state_dir, &policy).is_blocked());
+
+    // 4. Per-occurrence stub counting catches adding a second `todo!()` on the same line and still allows removing one.
+    let inline = staged_repo.join("src/auth/inline.rs");
+    fs::write(&inline, "pub fn a() { todo!() } pub fn b() {}\n").unwrap();
+    let add_same_line = evaluate_pre_tool_call_with_runtime_policy(
+        "patch", &json!({ "path": inline.to_string_lossy(), "old_string": "pub fn b() {}", "new_string": "pub fn b() { todo!() }" }),
+        Some("subagent-inline"), Some(&state_dir), &policy, false,
+    );
+    assert_eq!(add_same_line.rule.as_deref(), Some("PRETOOL_BACKEND_PROD_STUB"));
+    fs::write(&inline, "pub fn a() { todo!() } pub fn b() { todo!() }\n").unwrap();
+    let rm_same_line = evaluate_pre_tool_call_with_runtime_policy(
+        "patch", &json!({ "path": inline.to_string_lossy(), "old_string": "pub fn b() { todo!() }", "new_string": "pub fn b() {}" }),
+        Some("subagent-inline"), Some(&state_dir), &policy, false,
+    );
+    assert!(!rm_same_line.is_blocked(), "removing 1 of 2 same-line stubs must pass, got {rm_same_line:?}");
 }
