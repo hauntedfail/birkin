@@ -406,6 +406,45 @@ impl Default for LoopEnforcementPolicy {
     }
 }
 
+fn default_max_bounce_cap() -> u32 {
+    3
+}
+
+fn default_exact_repeat_threshold() -> u32 {
+    2
+}
+
+fn default_same_target_fail_threshold() -> u32 {
+    3
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AutonomyGuardPolicy {
+    #[serde(default)]
+    pub enforce_autonomy_stop: bool,
+    #[serde(default = "default_max_bounce_cap")]
+    pub max_bounce_cap: u32,
+    #[serde(default = "default_exact_repeat_threshold")]
+    pub exact_repeat_threshold: u32,
+    #[serde(default = "default_same_target_fail_threshold")]
+    pub same_target_fail_threshold: u32,
+    #[serde(default = "default_true")]
+    pub require_plugin_rewind_hooks: bool,
+}
+
+impl Default for AutonomyGuardPolicy {
+    fn default() -> Self {
+        Self {
+            enforce_autonomy_stop: false,
+            max_bounce_cap: default_max_bounce_cap(),
+            exact_repeat_threshold: default_exact_repeat_threshold(),
+            same_target_fail_threshold: default_same_target_fail_threshold(),
+            require_plugin_rewind_hooks: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimePolicy {
@@ -433,6 +472,8 @@ pub struct RuntimePolicy {
     pub skill_routing: SkillRoutingPolicy,
     #[serde(default)]
     pub loop_enforcement: LoopEnforcementPolicy,
+    #[serde(default)]
+    pub autonomy_guard: AutonomyGuardPolicy,
 }
 
 impl Default for RuntimePolicy {
@@ -450,6 +491,7 @@ impl Default for RuntimePolicy {
             live_cadence: LiveCadencePolicy::default(),
             skill_routing: SkillRoutingPolicy::default(),
             loop_enforcement: LoopEnforcementPolicy::default(),
+            autonomy_guard: AutonomyGuardPolicy::default(),
         }
     }
 }

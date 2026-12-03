@@ -49,11 +49,13 @@ architecture:
       remediation: "Model modules may only depend on core."
     - name: utils
       paths:
+        - "src/autonomy_guard.rs"
         - "src/cadence_contract.rs"
         - "src/config_utils.rs"
         - "src/gate_audit.rs"
         - "src/hermes_plugin.rs"
         - "src/hermes_skill_router.rs"
+        - "src/hermes_stagnation.rs"
         - "src/imports_parser.rs"
         - "src/lean_kernel.rs"
         - "src/ledger.rs"
@@ -142,6 +144,7 @@ architecture:
     - id: no-network-in-static-or-models
       from_globs:
         - "src/authority_contract.rs"
+        - "src/autonomy_guard.rs"
         - "src/cadence_contract.rs"
         - "src/delivery_contract.rs"
         - "src/stage_contract.rs"
@@ -149,6 +152,7 @@ architecture:
         - "src/constants.rs"
         - "src/gate_audit.rs"
         - "src/hermes_skill_router.rs"
+        - "src/hermes_stagnation.rs"
         - "src/script_guard.rs"
         - "src/skill_routing_contract.rs"
         - "src/surface_audit.rs"
@@ -236,11 +240,13 @@ invariants:
     - id: no-println-in-engines
       globs:
         - "src/authority_contract.rs"
+        - "src/autonomy_guard.rs"
         - "src/stage_contract.rs"
         - "src/review_closure.rs"
         - "src/sensors.rs"
         - "src/gate_audit.rs"
         - "src/hermes_skill_router.rs"
+        - "src/hermes_stagnation.rs"
         - "src/script_guard.rs"
         - "src/skill_routing_contract.rs"
         - "src/surface_audit.rs"
@@ -499,6 +505,25 @@ proofs:
         - BirkinSpec.orchestrationGateBlocked_within_budget_false
         - BirkinSpec.orchestrationGateBlocked_exceeds_files_true
         - BirkinSpec.orchestrationGateBlocked_exceeds_subsystems_true
+        - BirkinSpec.autonomyPolicyAdmitted_bounce_zero_false
+        - BirkinSpec.autonomyPolicyAdmitted_bounce_gt_eight_false
+        - BirkinSpec.autonomyPolicyAdmitted_exact_lt_two_false
+        - BirkinSpec.autonomyPolicyAdmitted_target_lt_exact_false
+        - BirkinSpec.autonomyPolicyAdmitted_sound
+        - BirkinSpec.autonomyStopRejected_disabled_false
+        - BirkinSpec.autonomyStopRejected_hard_stop_exempt
+        - BirkinSpec.autonomyStopRejected_decision_needed_exempt
+        - BirkinSpec.autonomyStopRejected_bounded_termination
+        - BirkinSpec.autonomyStopRejected_hard_cap_eight
+        - BirkinSpec.autonomyStopRejected_sound
+        - BirkinSpec.stagnationTriggered_below_thresholds_false
+        - BirkinSpec.stagnationTriggered_exact_repeat_true
+        - BirkinSpec.stagnationTriggered_same_target_true
+        - BirkinSpec.rewindDirectiveAdmitted_bare_reset_false
+        - BirkinSpec.rewindDirectiveAdmitted_missing_pivot_false
+        - BirkinSpec.rewindDirectiveAdmitted_sound
+        - BirkinSpec.localOnlyPreCompleteAdmitted_missing_receipts_false
+        - BirkinSpec.localOnlyPreCompleteAdmitted_verified_ok
 
 workflow:
   enabled_contracts:

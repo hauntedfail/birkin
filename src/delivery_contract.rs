@@ -112,8 +112,13 @@ pub fn is_branch_protected(branch: &str, protected: &[String]) -> bool {
     protected.iter().any(|p| p == b)
 }
 
-fn repo_has_remote(repo_root: &Path) -> bool {
+pub fn repo_has_remote(repo_root: &Path) -> bool {
     run_git(repo_root, &["remote"]).is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Returns true only when PR delivery workflow is required AND the Git repo has a remote.
+pub fn delivery_gate_applies_to_repo(repo_root: &Path, pr_required: bool) -> bool {
+    pr_required && repo_has_remote(repo_root)
 }
 
 fn repo_head_sha(repo_root: &Path) -> Option<String> {

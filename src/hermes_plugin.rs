@@ -9,6 +9,7 @@
 //!   so long silent tool chains are gently prompted to report progress before the final bulk reply.
 
 use crate::hermes_skill_router::render_hermes_skill_router_py;
+use crate::hermes_stagnation::render_hermes_stagnation_py;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ pub fn render_hermes_plugin_yaml() -> String {
 
 pub fn render_hermes_plugin_init_py(birkin_bin: &str) -> String {
     let bin_escaped = birkin_bin.replace('\\', "\\\\").replace('"', "\\\"");
+    let stagnation_py = render_hermes_stagnation_py();
     format!(
         r#""""Hermes Agent native plugin delegating guards, feedback, verification, and live-cadence defaults to Birkin."""
 
@@ -32,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -352,11 +355,15 @@ def on_post_tool_call(tool_name: str = "", args: Any = None, result: Any = None,
         pass
 
 
+{stagnation_py}
+
+
 def on_session_end(session_id: str = "", **kwargs: Any) -> None:
-    """Evict per-session cadence, orchestration-marker, and skill-routing state when a session closes."""
+    """Evict per-session cadence, orchestration-marker, stagnation, and skill-routing state when a session closes."""
     if not session_id:
         return
     _clear_orchestration_marker(session_id)
+    _clear_stagnation_state(session_id)
     with _CADENCE_LOCK:
         stale = [k for k in _CADENCE_STATE if k == session_id or k.startswith(f"{{session_id}}::")]
         for k in stale:
@@ -458,12 +465,21 @@ def transform_tool_result(tool_name: str = "", args: Any = None, **kwargs: Any) 
             current = updated
             modified = True
 
+    rewind = _record_stagnation_and_maybe_rewind(
+        tool_name, args, current, str(kwargs.get("session_id") or ""), can_attach=isinstance(current, str),
+    )
+    if rewind:
+        updated = _inject_feedback(current, "birkin_stagnation_rewind", rewind)
+        if updated is not None:
+            current = updated
+            modified = True
+
     return current if modified and isinstance(current, str) else None
 
 
 def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, final_response: str | None = None, **kwargs: Any) -> dict[str, str] | None:
-    """Require passing revision-pinned Birkin receipts and self-contained handoffs after edits."""
-    if attempt >= 2:
+    """Require passing revision-pinned Birkin receipts, VoI stop guards, and self-contained handoffs."""
+    if attempt >= _effective_max_bounce_cap():
         return None
     birkin_bin = _resolve_bin()
     if not birkin_bin:
@@ -489,7 +505,7 @@ def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, fina
                     roots.append(cwd_root)
             except Exception as exc:
                 failures.append(f"{{cwd_root.name}}: git status inspection failed ({{exc}}); cannot confirm clean tree.")
-    if not roots and not changed_paths and not failures:
+    if not roots and not changed_paths and not failures and not draft.strip():
         return None
     for root in roots:
         try:
@@ -506,7 +522,10 @@ def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, fina
             failures.append(f"{{root.name}}: Birkin pre-complete hook failed ({{exc}})")
     if not roots and not failures and draft.strip():
         try:
-            proc = subprocess.run([birkin_bin, "hook", "pre-complete", "--response-only", "--attempt", str(attempt), "--response-stdin"], input=draft, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False)
+            cmd = [birkin_bin, "hook", "pre-complete", "--response-only", "--attempt", str(attempt), "--response-stdin"]
+            if not changed_paths:
+                cmd.append("--non-edit")
+            proc = subprocess.run(cmd, input=draft, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False)
             if proc.returncode != 0:
                 failures.append((proc.stderr or proc.stdout or "Incomplete fragment-only handoff.").strip())
         except Exception:

@@ -10,6 +10,7 @@
 //!   5. cli: project_cli, ops_cli, workflow_cli, workflow_stage_cli, cli, lib, main
 
 pub mod authority_contract;
+pub mod autonomy_guard;
 pub mod cadence_contract;
 pub mod cli;
 pub mod client_sync;
@@ -25,6 +26,7 @@ pub mod glob;
 pub mod guides;
 pub mod hermes_plugin;
 pub mod hermes_skill_router;
+pub mod hermes_stagnation;
 pub mod hook_cli;
 pub mod hooks;
 pub mod imports_parser;

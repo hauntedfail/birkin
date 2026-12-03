@@ -1,8 +1,9 @@
 //! Hook CLI subcommand definitions and handlers (`birkin hook ...`).
 
+use crate::autonomy_guard::evaluate_autonomy_stop_guard;
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::delivery_contract::{
-    evaluate_delivery_complete_with_pr_lookup, resolve_delivery_policy,
+    delivery_gate_applies_to_repo, evaluate_delivery_complete_with_pr_lookup, resolve_delivery_policy,
 };
 use crate::loop_contract::{evaluate_pr_loop, query_github_pr_status_hybrid, LoopOptions};
 use crate::loop_enforcement::{
@@ -87,6 +88,10 @@ pub enum HookAction {
         response_only: bool,
         #[arg(long = "require-pr-converged")]
         require_pr_converged: bool,
+        #[arg(long = "non-edit")]
+        non_edit: bool,
+        #[arg(long)]
+        policy: Option<PathBuf>,
     },
 }
 
@@ -400,16 +405,16 @@ pub fn handle_hook_pre_push(
 
 #[allow(clippy::too_many_arguments)]
 pub fn handle_hook_pre_complete(
-    path: &Path,
-    require: &str,
-    auto_proofs: bool,
-    require_clean: bool,
-    response: Option<&str>,
-    response_stdin: bool,
-    attempt: u32,
-    response_only: bool,
-    require_pr_converged: bool,
+    path: &Path, require: &str, auto_proofs: bool, require_clean: bool,
+    response: Option<&str>, response_stdin: bool, attempt: u32,
+    response_only: bool, require_pr_converged: bool, non_edit: bool, policy_override: Option<&Path>,
 ) -> i32 {
+    let global_policy = if policy_override.is_some() {
+        match load_global_policy_strict(policy_override) {
+            Ok(p) => p,
+            Err(err) => { eprintln!("[birkin] Fail-closed: invalid policy: {err}"); return EXIT_TOOL_ERROR; }
+        }
+    } else { load_global_policy_or_default(None) };
     let draft_response = if let Some(inline) = response {
         Some(inline.to_string())
     } else if response_stdin {
@@ -435,7 +440,6 @@ pub fn handle_hook_pre_complete(
         };
         let mut skip_default_receipts = false;
         if find_spec_file(&repo_root).is_none() {
-            let global_policy = load_global_policy_or_default(None);
             if global_policy.loop_enforcement.enforce_loop_gates {
                 let loop_findings = audit_unspecced_repo_files(&repo_root, None, &global_policy);
                 if loop_findings.iter().any(|f| f.severity == "error") {
@@ -484,7 +488,7 @@ pub fn handle_hook_pre_complete(
                 return EXIT_STATIC;
             }
         }
-        let delivery_required = match resolve_delivery_policy(&spec, None) {
+        let delivery_required = match resolve_delivery_policy(&spec, policy_override) {
             Ok((required, _)) => required,
             Err(err) => {
                 eprintln!(
@@ -493,11 +497,11 @@ pub fn handle_hook_pre_complete(
                 return EXIT_STATIC;
             }
         };
-        if delivery_required {
+        if delivery_gate_applies_to_repo(&repo_root, delivery_required) {
             match evaluate_delivery_complete_with_pr_lookup(
                 &repo_root,
                 &spec,
-                None,
+                policy_override,
                 true,
                 query_github_pr_status_hybrid,
             ) {
@@ -561,9 +565,15 @@ pub fn handle_hook_pre_complete(
     }
 
     if let Some(ref draft) = draft_response {
-        if let Some(reason) = detect_fragment_only_handoff(draft, attempt) {
-            eprintln!("[birkin] {reason}\n{SELF_CONTAINED_HANDOFF_CONTRACT}");
+        if let Some(v) = evaluate_autonomy_stop_guard(draft, attempt, &global_policy.autonomy_guard) {
+            eprintln!("[birkin] {}\n{SELF_CONTAINED_HANDOFF_CONTRACT}", v.message);
             return EXIT_STATIC;
+        }
+        if !non_edit || attempt >= 1 {
+            if let Some(reason) = detect_fragment_only_handoff(draft, attempt) {
+                eprintln!("[birkin] {reason}\n{SELF_CONTAINED_HANDOFF_CONTRACT}");
+                return EXIT_STATIC;
+            }
         }
     }
 
@@ -582,8 +592,8 @@ pub fn dispatch_hook(action: HookAction) -> i32 {
         HookAction::PrePush { path, target_branches, policy } => {
             handle_hook_pre_push(&path, &target_branches, policy.as_deref())
         }
-        HookAction::PreComplete { path, require, auto_proofs, require_clean, response, response_stdin, attempt, response_only, require_pr_converged } => {
-            handle_hook_pre_complete(&path, &require, auto_proofs, require_clean, response.as_deref(), response_stdin, attempt, response_only, require_pr_converged)
+        HookAction::PreComplete { path, require, auto_proofs, require_clean, response, response_stdin, attempt, response_only, require_pr_converged, non_edit, policy } => {
+            handle_hook_pre_complete(&path, &require, auto_proofs, require_clean, response.as_deref(), response_stdin, attempt, response_only, require_pr_converged, non_edit, policy.as_deref())
         }
     }
 }
