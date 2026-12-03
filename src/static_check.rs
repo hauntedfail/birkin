@@ -578,6 +578,12 @@ pub fn verify_static_with_plugins(
         plugins_dir,
     ));
 
+    // Layer 1H: Fleet-wide agent-loop enforcement bounds & plugin hooks
+    findings.extend(crate::loop_enforcement::check_loop_enforcement_static(
+        &policy.loop_enforcement,
+        plugins_dir,
+    ));
+
     let exit_code = if findings.iter().any(|f| f.severity == "error") {
         EXIT_STATIC
     } else {

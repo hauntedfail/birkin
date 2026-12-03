@@ -81,6 +81,7 @@ ui_philosophy:
   require_design_system_spec: true
   require_browser_ui_verify: true
   forbid_native_dialogs: true
+  forbid_ai_slop_ui: true
   # Fail closed if commerce/product/catalog/media routes omit visual-entity media proofs.
   require_visual_entity_media_declarations: true
   visual_entity_route_keywords:
@@ -113,3 +114,17 @@ skill_routing:
   max_index_desc_limit: 240
   max_auto_load_skills: 3
   require_plugin_skill_hooks: true
+
+loop_enforcement:
+  # Enforce fail-closed agent-loop gates across all Hermes hosts and Git repositories.
+  enforce_loop_gates: true
+  # Block production file edits inside Git repositories missing .birkin/config.yaml.
+  require_birkin_spec_on_edit: true
+  # Block unorchestrated parent edits exceeding inline file or subsystem budgets.
+  enforce_orchestration_gate: true
+  max_inline_edit_files: 3
+  max_inline_subsystems: 2
+  # Enforce global backend production-floor checks (prod stubs, zero-timeout HTTP clients).
+  enforce_global_backend_floor: true
+  # Require pre_tool_call, post_tool_call, and pre_verify hooks in the Birkin plugin.
+  require_plugin_loop_hooks: true

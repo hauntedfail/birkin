@@ -57,6 +57,7 @@ architecture:
         - "src/imports_parser.rs"
         - "src/lean_kernel.rs"
         - "src/ledger.rs"
+        - "src/loop_enforcement.rs"
         - "src/loop_github.rs"
         - "src/prove_cache.rs"
         - "src/rust_ast_imports.rs"
@@ -164,6 +165,7 @@ architecture:
         - "src/rust_ast_imports.rs"
         - "src/lean_kernel.rs"
         - "src/lean_certify.rs"
+        - "src/loop_enforcement.rs"
         - "src/ops_contract.rs"
         - "src/plan_contract.rs"
         - "src/pre_tool_guard.rs"
@@ -264,6 +266,7 @@ invariants:
         - "src/static_check.rs"
         - "src/live.rs"
         - "src/loop_contract.rs"
+        - "src/loop_enforcement.rs"
         - "src/loop_github.rs"
         - "src/model_sync.rs"
         - "src/drift.rs"
@@ -480,6 +483,22 @@ proofs:
         - BirkinSpec.skillToolGateBlocks_loaded_false
         - BirkinSpec.skillToolGateBlocks_second_time_false
         - BirkinSpec.skillToolGateBlocks_iff
+        - BirkinSpec.loopEnforcementPolicyAdmitted_files_zero_false
+        - BirkinSpec.loopEnforcementPolicyAdmitted_subsystems_lt_two_false
+        - BirkinSpec.loopEnforcementPolicyAdmitted_pre_tool_missing_false
+        - BirkinSpec.loopEnforcementPolicyAdmitted_post_tool_missing_false
+        - BirkinSpec.loopEnforcementPolicyAdmitted_pre_verify_missing_false
+        - BirkinSpec.loopEnforcementPolicyAdmitted_sound
+        - BirkinSpec.uninitializedRepoEditBlocked_has_spec_false
+        - BirkinSpec.uninitializedRepoEditBlocked_bootstrap_false
+        - BirkinSpec.uninitializedRepoEditBlocked_outside_git_false
+        - BirkinSpec.uninitializedRepoEditBlocked_iff
+        - BirkinSpec.orchestrationGateBlocked_subagent_false
+        - BirkinSpec.orchestrationGateBlocked_plan_or_doc_false
+        - BirkinSpec.orchestrationGateBlocked_orchestrated_false
+        - BirkinSpec.orchestrationGateBlocked_within_budget_false
+        - BirkinSpec.orchestrationGateBlocked_exceeds_files_true
+        - BirkinSpec.orchestrationGateBlocked_exceeds_subsystems_true
 
 workflow:
   enabled_contracts:

@@ -34,6 +34,7 @@ pub mod ledger;
 pub mod live;
 pub mod loop_cli;
 pub mod loop_contract;
+pub mod loop_enforcement;
 pub mod loop_github;
 pub mod model_sync;
 pub mod models;

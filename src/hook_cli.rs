@@ -1,18 +1,17 @@
 //! Hook CLI subcommand definitions and handlers (`birkin hook ...`).
 
-use crate::config_utils::load_policy;
-use crate::constants::{default_hermes_home, EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
+use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::delivery_contract::{
     evaluate_delivery_complete_with_pr_lookup, resolve_delivery_policy,
 };
 use crate::loop_contract::{evaluate_pr_loop, query_github_pr_status_hybrid, LoopOptions};
+use crate::loop_enforcement::{audit_unspecced_repo_files, load_global_policy_or_default};
 use crate::hooks::{
-    extract_claude_edited_paths, read_claude_stdin_payload, run_post_edit_hook,
-    run_pre_commit_hook,
+    extract_claude_edited_paths, format_llm_feedback, read_claude_stdin_payload,
+    run_post_edit_hook, run_pre_commit_hook,
 };
 use crate::ledger::{append_receipt, verify_receipts_for_current_state};
-use crate::models::RuntimePolicy;
-use crate::pre_tool_guard::evaluate_pre_tool_call_with_policy;
+use crate::pre_tool_guard::evaluate_pre_tool_call_with_runtime_policy;
 use crate::project_init::detect_project_spec;
 use crate::project_models::{find_repo_root, find_spec_file, load_project_spec, ProjectSpec};
 use clap::Subcommand;
@@ -220,19 +219,13 @@ pub fn handle_hook_pre_tool(
         }
     };
 
-    let default_policy = default_hermes_home().join("birkin-policy.yaml");
-    let resolved_policy = match policy_path {
-        Some(p) => load_policy(p).unwrap_or_default(),
-        None if default_policy.is_file() => load_policy(&default_policy).unwrap_or_default(),
-        None => RuntimePolicy::default(),
-    };
-
-    let decision = evaluate_pre_tool_call_with_policy(
+    let resolved_policy = load_global_policy_or_default(policy_path);
+    let decision = evaluate_pre_tool_call_with_runtime_policy(
         tool,
         &parsed,
         session_id,
         state_dir,
-        &resolved_policy.runtime_guards,
+        &resolved_policy,
         cfg!(target_os = "macos"),
     );
     if decision.is_blocked() {
@@ -432,6 +425,17 @@ pub fn handle_hook_pre_complete(
                 return EXIT_TOOL_ERROR;
             }
         };
+        if find_spec_file(&repo_root).is_none() {
+            let global_policy = load_global_policy_or_default(None);
+            if global_policy.loop_enforcement.enforce_loop_gates {
+                let loop_findings = audit_unspecced_repo_files(&repo_root, None, &global_policy);
+                if loop_findings.iter().any(|f| f.severity == "error") {
+                    let fb = format_llm_feedback(&loop_findings, 12);
+                    eprintln!("{fb}\n{SELF_CONTAINED_HANDOFF_CONTRACT}");
+                    return EXIT_STATIC;
+                }
+            }
+        }
         let mut reqs: Vec<String> = require
             .split(',')
             .map(|s| s.trim().to_string())
@@ -536,62 +540,18 @@ pub fn handle_hook_pre_complete(
 
 pub fn dispatch_hook(action: HookAction) -> i32 {
     match action {
-        HookAction::PreTool {
-            tool,
-            json_stdin,
-            args,
-            session_id,
-            state_dir,
-            policy,
-        } => handle_hook_pre_tool(
-            &tool,
-            json_stdin,
-            args.as_deref(),
-            session_id.as_deref(),
-            state_dir.as_deref(),
-            policy.as_deref(),
-        ),
-        HookAction::PostEdit {
-            files,
-            claude_stdin,
-            semantic,
-            block_on_error,
-            require_spec,
-            surface,
-        } => handle_hook_post_edit(
-            &files,
-            claude_stdin,
-            semantic,
-            block_on_error,
-            require_spec,
-            &surface,
-        ),
+        HookAction::PreTool { tool, json_stdin, args, session_id, state_dir, policy } => {
+            handle_hook_pre_tool(&tool, json_stdin, args.as_deref(), session_id.as_deref(), state_dir.as_deref(), policy.as_deref())
+        }
+        HookAction::PostEdit { files, claude_stdin, semantic, block_on_error, require_spec, surface } => {
+            handle_hook_post_edit(&files, claude_stdin, semantic, block_on_error, require_spec, &surface)
+        }
         HookAction::PreCommit { path } => handle_hook_pre_commit(&path),
-        HookAction::PrePush {
-            path,
-            target_branches,
-            policy,
-        } => handle_hook_pre_push(&path, &target_branches, policy.as_deref()),
-        HookAction::PreComplete {
-            path,
-            require,
-            auto_proofs,
-            require_clean,
-            response,
-            response_stdin,
-            attempt,
-            response_only,
-            require_pr_converged,
-        } => handle_hook_pre_complete(
-            &path,
-            &require,
-            auto_proofs,
-            require_clean,
-            response.as_deref(),
-            response_stdin,
-            attempt,
-            response_only,
-            require_pr_converged,
-        ),
+        HookAction::PrePush { path, target_branches, policy } => {
+            handle_hook_pre_push(&path, &target_branches, policy.as_deref())
+        }
+        HookAction::PreComplete { path, require, auto_proofs, require_clean, response, response_stdin, attempt, response_only, require_pr_converged } => {
+            handle_hook_pre_complete(&path, &require, auto_proofs, require_clean, response.as_deref(), response_stdin, attempt, response_only, require_pr_converged)
+        }
     }
 }

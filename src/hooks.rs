@@ -124,6 +124,22 @@ pub fn run_post_edit_hook(
     let first = fs::canonicalize(&file_paths[0]).unwrap_or_else(|_| file_paths[0].clone());
     let repo_root = find_repo_root(&first);
     if find_spec_file(&repo_root).is_none() && !require_spec {
+        let policy = crate::loop_enforcement::load_global_policy_or_default(None);
+        if policy.loop_enforcement.enforce_loop_gates {
+            if let Some(git_root) = crate::loop_enforcement::find_git_repo_root(&first) {
+                let findings = crate::loop_enforcement::audit_unspecced_repo_files(
+                    &git_root,
+                    Some(file_paths),
+                    &policy,
+                );
+                if !findings.is_empty() {
+                    let has_errors = findings.iter().any(|f| f.severity == "error");
+                    let exit_code = if has_errors { EXIT_STATIC } else { EXIT_PASS };
+                    let feedback = format_llm_feedback(&findings, 12);
+                    return Ok((exit_code, findings, feedback));
+                }
+            }
+        }
         return Ok((EXIT_PASS, Vec::new(), String::new()));
     }
 
