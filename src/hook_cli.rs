@@ -3,7 +3,7 @@
 use crate::autonomy_guard::evaluate_autonomy_stop_guard;
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::delivery_contract::{
-    delivery_gate_applies_to_repo, evaluate_delivery_complete_with_pr_lookup, resolve_delivery_policy,
+    evaluate_delivery_complete_with_pr_lookup, resolve_delivery_policy,
 };
 use crate::loop_contract::{evaluate_pr_loop, query_github_pr_status_hybrid, LoopOptions};
 use crate::loop_enforcement::{
@@ -100,6 +100,15 @@ pub const SELF_CONTAINED_HANDOFF_CONTRACT: &str = "[birkin self-contained handof
 
 /// Mechanically detects fragment-only completion replies on turns with file changes.
 pub fn detect_fragment_only_handoff(response: &str, attempt: u32) -> Option<String> {
+    detect_fragment_only_handoff_for_mode(response, attempt, false)
+}
+
+/// Mechanically detects fragment-only completion replies, relaxing file/commit requirements on non-edit retries.
+pub fn detect_fragment_only_handoff_for_mode(
+    response: &str,
+    attempt: u32,
+    non_edit: bool,
+) -> Option<String> {
     let trimmed = response.trim();
     if trimmed.is_empty() {
         return None;
@@ -131,6 +140,19 @@ pub fn detect_fragment_only_handoff(response: &str, attempt: u32) -> Option<Stri
         .iter()
         .any(|m| low.contains(m) || trimmed.contains(m));
 
+    let char_len = trimmed.chars().count();
+    let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
+
+    if non_edit {
+        if has_continuation_marker && (char_len < 360 || non_empty_lines < 3) {
+            return Some(
+                "PRE_COMPLETE_FRAGMENT_HANDOFF: draft reply looks like a continuation fragment referencing an unseen pre-bounce draft."
+                    .into(),
+            );
+        }
+        return None;
+    }
+
     let file_or_commit_markers = [
         ".rs", ".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".lean", ".md", ".yaml", ".yml",
         ".json", ".toml", ".sh", ".css", ".html", ".vue", ".svelte", "src/", "tests/", "commit",
@@ -147,9 +169,6 @@ pub fn detect_fragment_only_handoff(response: &str, attempt: u32) -> Option<Stri
     let has_verify_evidence = verify_markers
         .iter()
         .any(|m| low.contains(m) || trimmed.contains(m));
-
-    let char_len = trimmed.chars().count();
-    let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
 
     if has_continuation_marker && (char_len < 360 || non_empty_lines < 3 || !has_file_or_commit) {
         return Some(
@@ -497,7 +516,7 @@ pub fn handle_hook_pre_complete(
                 return EXIT_STATIC;
             }
         };
-        if delivery_gate_applies_to_repo(&repo_root, delivery_required) {
+        if delivery_required {
             match evaluate_delivery_complete_with_pr_lookup(
                 &repo_root,
                 &spec,
@@ -507,8 +526,13 @@ pub fn handle_hook_pre_complete(
             ) {
                 Ok(eval) if !eval.verdict.admitted => {
                     let reasons = eval.verdict.reasons.join("; ");
+                    let guidance = if eval.request.has_remote {
+                        "Create a feature branch, commit signed verified changes, push the branch, and open a Pull Request (`gh pr create`)."
+                    } else {
+                        "Commit verified changes cleanly on this local repository (clean tree and passing receipts required)."
+                    };
                     eprintln!(
-                        "[birkin] Delivery workflow gate blocked completion: {reasons}\nCreate a feature branch, commit signed verified changes, push the branch, and open a Pull Request (`gh pr create`).\n{SELF_CONTAINED_HANDOFF_CONTRACT}"
+                        "[birkin] Delivery workflow gate blocked completion: {reasons}\n{guidance}\n{SELF_CONTAINED_HANDOFF_CONTRACT}"
                     );
                     return EXIT_STATIC;
                 }
@@ -570,7 +594,7 @@ pub fn handle_hook_pre_complete(
             return EXIT_STATIC;
         }
         if !non_edit || attempt >= 1 {
-            if let Some(reason) = detect_fragment_only_handoff(draft, attempt) {
+            if let Some(reason) = detect_fragment_only_handoff_for_mode(draft, attempt, non_edit) {
                 eprintln!("[birkin] {reason}\n{SELF_CONTAINED_HANDOFF_CONTRACT}");
                 return EXIT_STATIC;
             }

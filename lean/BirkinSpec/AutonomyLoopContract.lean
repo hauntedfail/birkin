@@ -21,12 +21,13 @@ namespace BirkinSpec
 
 /-- Evaluated Hermes runtime configuration for ADR-030 Pillar 2 autonomy guards. -/
 structure AutonomyPolicyInput where
-  maxBounceCap            : Nat
-  exactRepeatThreshold    : Nat
-  sameTargetFailThreshold : Nat
-  pluginTransformHook     : Bool
-  pluginPreVerifyHook     : Bool
-  pluginSessionEndHook    : Bool
+  maxBounceCap             : Nat
+  exactRepeatThreshold     : Nat
+  sameTargetFailThreshold  : Nat
+  requirePluginRewindHooks : Bool
+  pluginTransformHook      : Bool
+  pluginPreVerifyHook      : Bool
+  pluginSessionEndHook     : Bool
   deriving DecidableEq, Repr
 
 /-- Fail-closed static admission predicate for `autonomy_guard` policy. -/
@@ -36,9 +37,8 @@ def autonomyPolicyAdmitted (p : AutonomyPolicyInput) : Bool :=
   && decide (2 ≤ p.exactRepeatThreshold)
   && decide (2 ≤ p.sameTargetFailThreshold)
   && decide (p.exactRepeatThreshold ≤ p.sameTargetFailThreshold)
-  && p.pluginTransformHook
-  && p.pluginPreVerifyHook
-  && p.pluginSessionEndHook
+  && (!p.requirePluginRewindHooks
+      || (p.pluginTransformHook && p.pluginPreVerifyHook && p.pluginSessionEndHook))
 
 /-- Effective bounce cap strictly bounded by 8 for guaranteed termination. -/
 def effectiveBounceCap (maxBounceCap : Nat) : Nat :=
@@ -99,13 +99,28 @@ theorem autonomyPolicyAdmitted_sound (p : AutonomyPolicyInput)
     ∧ 2 ≤ p.exactRepeatThreshold
     ∧ 2 ≤ p.sameTargetFailThreshold
     ∧ p.exactRepeatThreshold ≤ p.sameTargetFailThreshold
-    ∧ p.pluginTransformHook = true
-    ∧ p.pluginPreVerifyHook = true
-    ∧ p.pluginSessionEndHook = true := by
+    ∧ (p.requirePluginRewindHooks = true →
+        p.pluginTransformHook = true
+        ∧ p.pluginPreVerifyHook = true
+        ∧ p.pluginSessionEndHook = true) := by
   unfold autonomyPolicyAdmitted at h
   simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-  rcases h with ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩
-  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩
+  rcases h with ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, hhooks⟩
+  refine ⟨h1, h2, h3, h4, h5, ?_⟩
+  intro hreq
+  rw [hreq] at hhooks
+  simp only [Bool.not_true, Bool.false_or, Bool.and_eq_true] at hhooks
+  exact ⟨hhooks.1.1, hhooks.1.2, hhooks.2⟩
+
+theorem autonomyPolicyAdmitted_hooks_opt_out (p : AutonomyPolicyInput)
+    (h1 : 1 ≤ p.maxBounceCap)
+    (h2 : p.maxBounceCap ≤ 8)
+    (h3 : 2 ≤ p.exactRepeatThreshold)
+    (h4 : 2 ≤ p.sameTargetFailThreshold)
+    (h5 : p.exactRepeatThreshold ≤ p.sameTargetFailThreshold)
+    (hopt : p.requirePluginRewindHooks = false) :
+    autonomyPolicyAdmitted p = true := by
+  simp [autonomyPolicyAdmitted, h1, h2, h3, h4, h5, hopt]
 
 theorem autonomyStopRejected_disabled_false
     (isHardStop hasDecisionNeeded hasSignal : Bool)

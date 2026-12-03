@@ -528,8 +528,10 @@ def on_pre_verify(changed_paths: list[str] | None = None, attempt: int = 0, fina
             proc = subprocess.run(cmd, input=draft, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False)
             if proc.returncode != 0:
                 failures.append((proc.stderr or proc.stdout or "Incomplete fragment-only handoff.").strip())
-        except Exception:
-            pass
+        except subprocess.TimeoutExpired:
+            failures.append("birkin hook pre-complete --response-only timed out after 10s (autonomy/handoff verification incomplete).")
+        except Exception as exc:
+            failures.append(f"Birkin pre-complete --response-only hook failed ({{exc}})")
     if failures:
         joined = "\n".join(f"- {{line}}" for line in failures)
         return {{

@@ -190,10 +190,33 @@ fn contains_ascii_word(haystack_lower: &str, needle: &str) -> bool {
     false
 }
 
-/// Returns true when the draft carries an explicit `DECISION_NEEDED` escalation marker.
+/// Returns true when the draft carries an explicit `DECISION_NEEDED:` escalation header
+/// rather than an incidental mention such as `"DECISION_NEEDED is not applicable"`.
 pub fn has_decision_needed_escalation(text: &str) -> bool {
-    let low = text.to_ascii_lowercase();
-    contains_ascii_word(&low, "decision_needed")
+    for raw_line in text.lines() {
+        let mut line = raw_line.trim_start();
+        while let Some(rest) = line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .or_else(|| line.strip_prefix("> "))
+            .or_else(|| line.strip_prefix("• "))
+            .or_else(|| line.strip_prefix("**"))
+            .or_else(|| line.strip_prefix("## "))
+            .or_else(|| line.strip_prefix("### "))
+            .or_else(|| line.strip_prefix("# "))
+        {
+            line = rest.trim_start();
+        }
+        let low = line.to_ascii_lowercase();
+        if low.starts_with("decision_needed:")
+            || low.starts_with("decision_needed：")
+            || low.starts_with("decision_needed**:")
+            || low.starts_with("[decision_needed]")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Returns true when the draft legitimately escalates one of the 4 ADR-027 Hard Stops:
@@ -202,6 +225,8 @@ pub fn has_decision_needed_escalation(text: &str) -> bool {
 /// 3. Key/token rotation, visibility changes (private -> public), pushing to non-owner repos,
 ///    or messaging third parties as the owner.
 /// 4. `sudo`, SSH, firewall, UAC, or OS security boundary changes.
+///
+/// Incidental topic mentions (e.g. `git checkout` or `updated billing docs`) are NOT exempt.
 pub fn has_hard_stop_exemption(text: &str) -> bool {
     let low = text.to_ascii_lowercase();
     let word_tokens = [
@@ -227,12 +252,26 @@ pub fn has_hard_stop_exemption(text: &str) -> bool {
         "delete repo",
         "delete workspace",
         "destroy workspace",
-        "payment",
-        "billing",
-        "subscription",
+        "monthly billing",
+        "billing approval",
+        "billing change",
         "credit card",
-        "checkout",
-        "invoice",
+        "card payment",
+        "payment approval",
+        "approve payment",
+        "make payment",
+        "trigger payment",
+        "triggers payment",
+        "triggers monthly billing",
+        "paid subscription",
+        "cancel subscription",
+        "renew subscription",
+        "purchase approval",
+        "complete purchase",
+        "pay invoice",
+        "submit invoice",
+        "payment checkout",
+        "complete checkout",
         "external contract",
         "external submission",
         "key rotation",
@@ -270,17 +309,21 @@ pub fn has_hard_stop_exemption(text: &str) -> bool {
         "リポジトリ削除",
         "データベース削除",
         "ワークスペース削除",
-        "課金",
-        "決済",
-        "支払い",
-        "サブスクリプション",
-        "有料プラン",
+        "課金承認",
+        "課金が発生",
+        "決済を実行",
+        "決済承認",
+        "支払い承認",
+        "支払いを実行",
+        "有料プラン変更",
+        "サブスクリプション契約",
+        "サブスクリプション解約",
         "購入承認",
         "契約提出",
         "鍵ローテーション",
         "キーローテーション",
         "トークン更新",
-        "公開設定",
+        "公開設定変更",
         "パブリック変更",
         "第三者への送信",
         "管理者権限",
@@ -405,12 +448,45 @@ fn match_premature_confirmation(tail: &str) -> Option<&'static str> {
     en_cues.into_iter().find(|&cue| tail_low.contains(cue))
 }
 
+fn has_resolution_signal(prose: &str, low: &str) -> bool {
+    let en_resolved = [
+        "all tests now pass",
+        "all tests pass",
+        "tests now pass",
+        "now passing",
+        "suite now passes",
+        "all checks now pass",
+        "all checks pass",
+        "fixed them",
+        "fixed and verified",
+        "resolved and verified",
+        "reran the suite",
+        "re-ran the suite",
+    ];
+    if en_resolved.iter().any(|p| low.contains(p)) {
+        return true;
+    }
+    let ja_resolved = [
+        "全テストpass",
+        "全テスト pass",
+        "全件pass",
+        "全件 pass",
+        "すべてpass",
+        "全てpass",
+        "修正して通",
+        "修正済みで全",
+        "解消済み",
+        "復旧済み",
+    ];
+    ja_resolved.iter().any(|p| prose.contains(p) || low.contains(p))
+}
+
 fn match_idle_wait_or_partial_failure(prose: &str) -> Option<&'static str> {
     if prose.is_empty() {
         return None;
     }
     let low = prose.to_ascii_lowercase();
-    let en_cues = [
+    let ongoing_en_cues = [
         "still running",
         "still in progress",
         "waiting for ci",
@@ -418,29 +494,42 @@ fn match_idle_wait_or_partial_failure(prose: &str) -> Option<&'static str> {
         "waiting for build",
         "checks are still pending",
         "checks still running",
-        "file edit failed",
-        "file edits failed",
-        "some tests failed",
         "tests are still failing",
         "build is still failing",
-        "partially failed",
-        "partially applied",
     ];
-    if let Some(cue) = en_cues.into_iter().find(|&cue| low.contains(cue)) {
+    if let Some(cue) = ongoing_en_cues.into_iter().find(|&cue| low.contains(cue)) {
         return Some(cue);
     }
-    let ja_cues = [
+    let ongoing_ja_cues = [
         "ci実行中",
         "ci 実行中",
         "まだ実行中",
         "完了待ち",
         "完了を待って",
         "テスト実行中",
-        "一部の編集が失敗",
-        "一部失敗",
         "まだ失敗してい",
     ];
-    ja_cues
+    if let Some(cue) = ongoing_ja_cues
+        .into_iter()
+        .find(|&cue| prose.contains(cue) || low.contains(cue))
+    {
+        return Some(cue);
+    }
+    if has_resolution_signal(prose, &low) {
+        return None;
+    }
+    let partial_en_cues = [
+        "file edit failed",
+        "file edits failed",
+        "some tests failed",
+        "partially failed",
+        "partially applied",
+    ];
+    if let Some(cue) = partial_en_cues.into_iter().find(|&cue| low.contains(cue)) {
+        return Some(cue);
+    }
+    let partial_ja_cues = ["一部の編集が失敗", "一部失敗"];
+    partial_ja_cues
         .into_iter()
         .find(|&cue| prose.contains(cue) || low.contains(cue))
 }

@@ -194,11 +194,29 @@ fn voi_stop_guard_rejects_premature_and_idle_while_exempting_hard_stops_and_capp
         );
     }
 
-    // Explicit DECISION_NEEDED escalations are strictly exempt.
+    // Explicit DECISION_NEEDED escalations are strictly exempt, while incidental mentions are NOT.
     let decision_sample =
         "DECISION_NEEDED: Two incompatible API wire formats are possible. Which one should I do first?";
     assert!(has_decision_needed_escalation(decision_sample));
     assert!(evaluate_autonomy_stop_guard(decision_sample, 0, &policy).is_none());
+
+    let incidental_decision = "DECISION_NEEDED is not applicable. Should I proceed?";
+    assert!(!has_decision_needed_escalation(incidental_decision));
+    assert!(evaluate_autonomy_stop_guard(incidental_decision, 0, &policy).is_some());
+
+    // Incidental mentions of `git checkout` or billing/payment docs must NOT bypass stop checks.
+    let incidental_checkout = "I used git checkout to create the feature branch.\nShould I proceed?";
+    assert!(!has_hard_stop_exemption(incidental_checkout));
+    assert!(evaluate_autonomy_stop_guard(incidental_checkout, 0, &policy).is_some());
+
+    let incidental_billing = "Updated the billing module docs.\nShould I proceed?";
+    assert!(!has_hard_stop_exemption(incidental_billing));
+    assert!(evaluate_autonomy_stop_guard(incidental_billing, 0, &policy).is_some());
+
+    // Resolved historical failures pass, while ongoing failures stay rejected.
+    let resolved_failure =
+        "Some tests failed initially. I fixed them, reran the suite, and all tests now pass.";
+    assert!(evaluate_autonomy_stop_guard(resolved_failure, 0, &policy).is_none());
 
     // Quoted code tokens in a completed technical report do not false-trigger.
     let technical_report = concat!(
@@ -284,10 +302,29 @@ assert isinstance(bounce_a2, dict) and bounce_a2.get("action") == "continue", f"
 stop_a3 = mod.on_pre_verify(changed_paths=[], attempt=3, final_response="Should I proceed?")
 assert stop_a3 is None, f"expected termination at attempt=3, got {stop_a3!r}"
 
-# Normal short non-edit reply, Hard Stop, and DECISION_NEEDED pass without false-triggering.
+# Normal short non-edit reply (both attempt=0 and post-bounce attempt=1), Hard Stop, and DECISION_NEEDED pass.
 assert mod.on_pre_verify(changed_paths=[], attempt=0, final_response="OK, answer is 42.") is None
+assert mod.on_pre_verify(changed_paths=[], attempt=1, final_response="The answer is 42.") is None
+# Continuation fragment on non-edit retry is still rejected.
+frag_retry = mod.on_pre_verify(changed_paths=[], attempt=1, final_response="As mentioned above, all good now.")
+assert isinstance(frag_retry, dict) and "PRE_COMPLETE_FRAGMENT_HANDOFF" in frag_retry.get("message", ""), frag_retry
 assert mod.on_pre_verify(changed_paths=[], attempt=0, final_response="sudo ufw allow 443 を実行していい？") is None
 assert mod.on_pre_verify(changed_paths=[], attempt=0, final_response="DECISION_NEEDED: Pick option A or B.") is None
+# Incidental DECISION_NEEDED mention is NOT exempt.
+incidental_dn = mod.on_pre_verify(changed_paths=[], attempt=0, final_response="DECISION_NEEDED is not applicable. Should I proceed?")
+assert isinstance(incidental_dn, dict) and "PRE_COMPLETE_PREMATURE_CONFIRMATION" in incidental_dn.get("message", ""), incidental_dn
+
+# Flow-mapping YAML policy is honored by _load_autonomy_limits.
+flow_policy = os.path.join(os.path.dirname(os.environ["BIRKIN_POLICY_PATH"]), "flow-policy.yaml")
+with open(flow_policy, "w", encoding="utf-8") as fh:
+    fh.write("version: 1\nautonomy_guard: {max_bounce_cap: 1, exact_repeat_threshold: 4, same_target_fail_threshold: 5}\n")
+orig_policy = os.environ["BIRKIN_POLICY_PATH"]
+try:
+    os.environ["BIRKIN_POLICY_PATH"] = flow_policy
+    assert mod._load_autonomy_limits() == (1, 4, 5), mod._load_autonomy_limits()
+finally:
+    os.environ["BIRKIN_POLICY_PATH"] = orig_policy
+    assert mod._load_autonomy_limits() == (3, 2, 3), mod._load_autonomy_limits()
 
 # 2. Zero-latency in-process stagnation detector: exact_repeat >= 2 (normalizing line nums/timestamps).
 sid = "sess-stagnation-1"
@@ -359,23 +396,102 @@ for _ in range(4):
     )
     assert rd is None or "birkin stagnation-rewind" not in rd, f"read_file false positive: {rd!r}"
 
+# Distinct hex-arg commands stay in distinct buckets (no false rewind on 1st failure of 2nd command).
+sid_distinct = "sess-distinct-cmds"
+d1 = mod.transform_tool_result(
+    tool_name="terminal",
+    args={"command": "git show a1b2c3d4"},
+    result=json.dumps({"exit_code": 128, "output": "fatal: bad object"}),
+    session_id=sid_distinct,
+)
+d2 = mod.transform_tool_result(
+    tool_name="terminal",
+    args={"command": "git show e5f6a7b8"},
+    result=json.dumps({"exit_code": 128, "output": "fatal: bad object"}),
+    session_id=sid_distinct,
+)
+assert d1 is None or "birkin stagnation-rewind" not in d1, d1
+assert d2 is None or "birkin stagnation-rewind" not in d2, d2
+mod.on_session_end(session_id=sid_distinct)
+
+# Missing session_id does NOT share counters across unidentified calls.
+u1 = mod.transform_tool_result(
+    tool_name="terminal",
+    args={"command": "false"},
+    result=json.dumps({"exit_code": 1, "output": "boom"}),
+    session_id="",
+)
+u2 = mod.transform_tool_result(
+    tool_name="terminal",
+    args={"command": "false"},
+    result=json.dumps({"exit_code": 1, "output": "boom"}),
+    session_id="",
+)
+assert u1 is None and u2 is None and "__default__" not in mod._STAGNATION_STATE
+
+# Newlines in target path are escaped so `Failed hypothesis:` remains on a single line.
+sid_nl = "sess-newline-target"
+nl_args = {"path": "src/bad\nname.rs"}
+mod.transform_tool_result(tool_name="write_file", args=nl_args, result=json.dumps({"error": "denied"}), session_id=sid_nl)
+nl_r2 = mod.transform_tool_result(tool_name="write_file", args=nl_args, result=json.dumps({"error": "denied"}), session_id=sid_nl)
+assert isinstance(nl_r2, str), nl_r2
+nl_rw = json.loads(nl_r2).get("birkin_stagnation_rewind", "")
+hyp_line = [ln for ln in nl_rw.splitlines() if ln.startswith("Failed hypothesis:")][0]
+assert "\\n" in hyp_line and "denied" in hyp_line, nl_rw
+mod.on_session_end(session_id=sid_nl)
+
+# Bounded per-session target map prevents unbounded memory growth.
+sid_bound = "sess-bounded-targets"
+for i in range(100):
+    mod.transform_tool_result(
+        tool_name="patch",
+        args={"path": f"src/file_{i}.rs"},
+        result=json.dumps({"error": "err"}),
+        session_id=sid_bound,
+    )
+assert len(mod._STAGNATION_STATE[sid_bound]["targets"]) <= mod._MAX_TRACKED_TARGETS_PER_SESSION
+mod.on_session_end(session_id=sid_bound)
+
 # 4. on_session_end evicts per-session stagnation state.
 assert sid in mod._STAGNATION_STATE
 mod.on_session_end(session_id=sid)
 assert sid not in mod._STAGNATION_STATE, "stagnation state not cleared by on_session_end"
 
-# 5. Zero-latency check: 50 in-process calls complete rapidly (< 0.25s).
-t0 = time.perf_counter()
-for i in range(50):
-    mod.transform_tool_result(
-        tool_name="terminal",
-        args={"command": f"echo ok-{i}"},
-        result=json.dumps({"exit_code": 0, "output": "ok"}),
-        session_id="sess-perf",
-    )
-elapsed = time.perf_counter() - t0
-assert elapsed < 0.25, f"in-process stagnation detector too slow: {elapsed:.4f}s"
+# 5. Zero-subprocess invariant: instrument subprocess.run/Popen and assert 0 invocations across 50 calls.
+import subprocess as _sp
+sp_calls = []
+_orig_run, _orig_popen = _sp.run, _sp.Popen
+def _spy_run(*a, **kw):
+    sp_calls.append(("run", a))
+    return _orig_run(*a, **kw)
+def _spy_popen(*a, **kw):
+    sp_calls.append(("popen", a))
+    return _orig_popen(*a, **kw)
+_sp.run = _spy_run
+_sp.Popen = _spy_popen
+try:
+    for i in range(50):
+        mod.transform_tool_result(
+            tool_name="terminal",
+            args={"command": f"echo ok-{i}"},
+            result=json.dumps({"exit_code": 0, "output": "ok"}),
+            session_id="sess-perf",
+        )
+finally:
+    _sp.run = _orig_run
+    _sp.Popen = _orig_popen
+assert sp_calls == [], f"stagnation detector must not spawn subprocesses, got {sp_calls!r}"
 mod.on_session_end(session_id="sess-perf")
+
+# 6. Timeout on --response-only is reported in failures instead of silently returning None.
+def _raise_timeout(*a, **kw):
+    raise _sp.TimeoutExpired(cmd=a[0] if a else "birkin", timeout=10)
+_sp.run = _raise_timeout
+try:
+    to_res = mod.on_pre_verify(changed_paths=[], attempt=0, final_response="Hello")
+finally:
+    _sp.run = _orig_run
+assert isinstance(to_res, dict) and to_res.get("action") == "continue" and "timed out" in to_res.get("message", ""), to_res
 "##;
 
     let python = if cfg!(windows) { "python" } else { "python3" };
@@ -438,6 +554,7 @@ fn local_only_git_repo_preserves_receipt_checks_without_blocking_for_missing_pus
         ),
     )
     .unwrap();
+    let ledger_dir = tmp.path().join("ledger");
     let bin = env!("CARGO_BIN_EXE_birkin");
 
     // 1. Without receipts, pre-complete MUST still fail (receipt checks stay active).
@@ -446,6 +563,7 @@ fn local_only_git_repo_preserves_receipt_checks_without_blocking_for_missing_pus
         .arg(&repo)
         .args(["--require", "check,verify", "--policy"])
         .arg(&policy_path)
+        .env("BIRKIN_LEDGER_DIR", &ledger_dir)
         .output()
         .unwrap();
     assert_eq!(missing_rcpt.status.code(), Some(EXIT_STATIC));
@@ -455,13 +573,14 @@ fn local_only_git_repo_preserves_receipt_checks_without_blocking_for_missing_pus
         "expected missing receipts error, got: {missing_err}"
     );
 
-    // 2. After running `birkin check --run-verify` on local dirty edit (still NO remote),
-    //    pre-complete PASSES without blocking for missing push/PR.
+    // 2. On a local-only repo with pr_required, dirty edits are still blocked by clean-tree check
+    //    even with valid receipts (push/PR is waived, clean tree is preserved).
     fs::write(repo.join("README.md"), "# Local Workspace Updated\n").unwrap();
     let chk = Command::new(bin)
         .args(["check"])
         .arg(&repo)
         .args(["--run-verify"])
+        .env("BIRKIN_LEDGER_DIR", &ledger_dir)
         .output()
         .unwrap();
     assert_eq!(
@@ -471,26 +590,27 @@ fn local_only_git_repo_preserves_receipt_checks_without_blocking_for_missing_pus
         String::from_utf8_lossy(&chk.stderr)
     );
 
-    let pass_dirty = Command::new(bin)
+    let fail_dirty = Command::new(bin)
         .args(["hook", "pre-complete"])
         .arg(&repo)
         .args(["--require", "check,verify", "--policy"])
         .arg(&policy_path)
+        .env("BIRKIN_LEDGER_DIR", &ledger_dir)
         .output()
         .unwrap();
     assert_eq!(
-        pass_dirty.status.code(),
-        Some(EXIT_PASS),
-        "local-only repo with valid receipts must not be blocked for missing push/PR; stderr={}",
-        String::from_utf8_lossy(&pass_dirty.stderr)
+        fail_dirty.status.code(),
+        Some(EXIT_STATIC),
+        "local-only pr_required repo with dirty tree must be rejected by delivery clean-tree check"
     );
 
-    // 3. Explicit --require-clean still enforces clean tree on local-only repo.
+    // 3. Explicit --require-clean also enforces clean tree on local-only repo.
     let fail_clean = Command::new(bin)
         .args(["hook", "pre-complete"])
         .arg(&repo)
         .args(["--require", "check,verify", "--require-clean", "--policy"])
         .arg(&policy_path)
+        .env("BIRKIN_LEDGER_DIR", &ledger_dir)
         .output()
         .unwrap();
     assert_eq!(fail_clean.status.code(), Some(EXIT_STATIC));
@@ -503,6 +623,7 @@ fn local_only_git_repo_preserves_receipt_checks_without_blocking_for_missing_pus
         .args(["check"])
         .arg(&repo)
         .args(["--run-verify"])
+        .env("BIRKIN_LEDGER_DIR", &ledger_dir)
         .output()
         .unwrap();
     assert_eq!(chk2.status.code(), Some(EXIT_PASS));
@@ -512,6 +633,7 @@ fn local_only_git_repo_preserves_receipt_checks_without_blocking_for_missing_pus
         .arg(&repo)
         .args(["--require", "check,verify", "--require-clean", "--policy"])
         .arg(&policy_path)
+        .env("BIRKIN_LEDGER_DIR", &ledger_dir)
         .output()
         .unwrap();
     assert_eq!(
@@ -527,6 +649,7 @@ fn local_only_git_repo_preserves_receipt_checks_without_blocking_for_missing_pus
         .args(["--require", "check,verify", "--policy"])
         .arg(&policy_path)
         .args(["--response-stdin"])
+        .env("BIRKIN_LEDGER_DIR", &ledger_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -543,7 +666,7 @@ fn local_only_git_repo_preserves_receipt_checks_without_blocking_for_missing_pus
     assert!(String::from_utf8_lossy(&stop_out.stderr)
         .contains("PRE_COMPLETE_PREMATURE_CONFIRMATION"));
 
-    // 5. Adding a remote re-enables the PR delivery gate on protected `main`.
+    // 5. Adding a remote re-enables the PR delivery gate on protected `main` and rejects pre-complete.
     let remote = TempDir::new().unwrap();
     git(remote.path(), &["init", "--bare"]);
     git(
@@ -552,4 +675,24 @@ fn local_only_git_repo_preserves_receipt_checks_without_blocking_for_missing_pus
     );
     assert!(repo_has_remote(&repo));
     assert!(delivery_gate_applies_to_repo(&repo, true));
+
+    let fail_remote = Command::new(bin)
+        .args(["hook", "pre-complete"])
+        .arg(&repo)
+        .args(["--require", "check,verify", "--policy"])
+        .arg(&policy_path)
+        .env("BIRKIN_LEDGER_DIR", &ledger_dir)
+        .output()
+        .unwrap();
+    assert_eq!(
+        fail_remote.status.code(),
+        Some(EXIT_STATIC),
+        "adding a remote must trigger PR delivery rejection on protected main; stderr={}",
+        String::from_utf8_lossy(&fail_remote.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&fail_remote.stderr).contains("Delivery workflow gate blocked completion"),
+        "expected delivery gate message, got: {}",
+        String::from_utf8_lossy(&fail_remote.stderr)
+    );
 }

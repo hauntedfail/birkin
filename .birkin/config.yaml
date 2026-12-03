@@ -510,6 +510,7 @@ proofs:
         - BirkinSpec.autonomyPolicyAdmitted_exact_lt_two_false
         - BirkinSpec.autonomyPolicyAdmitted_target_lt_exact_false
         - BirkinSpec.autonomyPolicyAdmitted_sound
+        - BirkinSpec.autonomyPolicyAdmitted_hooks_opt_out
         - BirkinSpec.autonomyStopRejected_disabled_false
         - BirkinSpec.autonomyStopRejected_hard_stop_exempt
         - BirkinSpec.autonomyStopRejected_decision_needed_exempt
