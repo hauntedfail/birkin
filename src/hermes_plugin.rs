@@ -34,6 +34,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from collections import OrderedDict
@@ -273,14 +274,62 @@ def on_pre_llm_call(session_id: str = "", user_message: Any = None, conversation
         return None
 
 
-def _record_orchestration_marker(session_id: str, tool_name: str) -> None:
+def _orchestration_marker_path(session_id: str) -> Path:
+    state_dir = Path(os.environ.get("TMPDIR") or Path.home() / ".hermes/cache/scratch")
+    sid = (session_id or "").strip() or "default"
+    digest = hashlib.sha256(sid.encode("utf-8")).hexdigest()[:16]
+    return state_dir / f"birkin-loop-orch-{{digest}}.json"
+
+
+def _result_indicates_failure(result: Any) -> bool:
+    if result is None:
+        return False
+    payload: Mapping[str, Any] | None = None
+    if isinstance(result, Mapping):
+        payload = result
+    elif isinstance(result, str):
+        try:
+            parsed = json.loads(result)
+        except ValueError:
+            return False
+        if isinstance(parsed, Mapping):
+            payload = parsed
+    if payload is None:
+        return False
+    if payload.get("error"):
+        return True
+    if payload.get("ok") is False or payload.get("success") is False:
+        return True
+    status = payload.get("status")
+    if isinstance(status, str) and status.strip().lower() in ("error", "failed", "blocked", "rejected"):
+        return True
+    return False
+
+
+def _record_orchestration_marker(session_id: str, tool_name: str, result: Any = None) -> None:
+    if _result_indicates_failure(result):
+        return
+    tmp_path: Path | None = None
     try:
-        state_dir = Path(os.environ.get("TMPDIR") or Path.home() / ".hermes/cache/scratch")
-        state_dir.mkdir(parents=True, exist_ok=True)
-        sid = (session_id or "").strip() or "default"
-        digest = hashlib.sha256(sid.encode("utf-8")).hexdigest()[:16]
-        marker = state_dir / f"birkin-loop-orch-{{digest}}.json"
-        marker.write_text(json.dumps({{"delegated": True, "tool": tool_name}}), encoding="utf-8")
+        marker = _orchestration_marker_path(session_id)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".birkin-orch-", suffix=".tmp", dir=str(marker.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({{"delegated": True, "tool": tool_name}}))
+            os.replace(tmp_path, marker)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _clear_orchestration_marker(session_id: str) -> None:
+    try:
+        _orchestration_marker_path(session_id).unlink(missing_ok=True)
     except Exception:
         pass
 
@@ -288,7 +337,7 @@ def _record_orchestration_marker(session_id: str, tool_name: str) -> None:
 def on_post_tool_call(tool_name: str = "", args: Any = None, result: Any = None, session_id: str = "", **kwargs: Any) -> None:
     """Track orchestration delegation markers and skills loaded via skill_view in the session."""
     if tool_name in _ORCHESTRATION_TOOLS:
-        _record_orchestration_marker(session_id, tool_name)
+        _record_orchestration_marker(session_id, tool_name, result)
     if _SKILL_ROUTER is None:
         return
     try:
@@ -304,9 +353,10 @@ def on_post_tool_call(tool_name: str = "", args: Any = None, result: Any = None,
 
 
 def on_session_end(session_id: str = "", **kwargs: Any) -> None:
-    """Evict per-session cadence and skill-routing state when a session closes."""
+    """Evict per-session cadence, orchestration-marker, and skill-routing state when a session closes."""
     if not session_id:
         return
+    _clear_orchestration_marker(session_id)
     with _CADENCE_LOCK:
         stale = [k for k in _CADENCE_STATE if k == session_id or k.startswith(f"{{session_id}}::")]
         for k in stale:

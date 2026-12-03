@@ -557,18 +557,10 @@ pub fn evaluate_pre_tool_call_with_runtime_policy(
     if decision.is_blocked() {
         return decision;
     }
-    if matches!(tool_name.trim(), "write_file" | "patch" | "Write" | "Edit" | "MultiEdit") {
-        if let Some(raw_path) = extract_str(args, &["path", "file_path"]) {
-            let path = PathBuf::from(raw_path.trim());
-            let content = extract_str(args, &["content", "new_string", "patch"]).unwrap_or("");
-            let resulting = effective_spec_content(&path, args, content)
-                .unwrap_or_else(|_| content.to_string());
-            if let Some(b) = crate::loop_enforcement::evaluate_loop_file_edit_guards(
-                &path, &resulting, session_id, state_dir, policy,
-            ) {
-                return PreToolDecision::block(&b.rule, b.message);
-            }
-        }
+    if let Some(b) = crate::loop_enforcement::evaluate_loop_pre_tool_args(
+        tool_name, args, session_id, state_dir, policy,
+    ) {
+        return PreToolDecision::block(&b.rule, b.message);
     }
     PreToolDecision::allow()
 }

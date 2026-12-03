@@ -5,7 +5,9 @@ use crate::delivery_contract::{
     evaluate_delivery_complete_with_pr_lookup, resolve_delivery_policy,
 };
 use crate::loop_contract::{evaluate_pr_loop, query_github_pr_status_hybrid, LoopOptions};
-use crate::loop_enforcement::{audit_unspecced_repo_files, load_global_policy_or_default};
+use crate::loop_enforcement::{
+    audit_unspecced_repo_files, load_global_policy_or_default, load_global_policy_strict,
+};
 use crate::hooks::{
     extract_claude_edited_paths, format_llm_feedback, read_claude_stdin_payload,
     run_post_edit_hook, run_pre_commit_hook,
@@ -219,7 +221,13 @@ pub fn handle_hook_pre_tool(
         }
     };
 
-    let resolved_policy = load_global_policy_or_default(policy_path);
+    let resolved_policy = match load_global_policy_strict(policy_path) {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("ERROR: failed loading Birkin policy: {err}");
+            return EXIT_TOOL_ERROR;
+        }
+    };
     let decision = evaluate_pre_tool_call_with_runtime_policy(
         tool,
         &parsed,
@@ -417,7 +425,10 @@ pub fn handle_hook_pre_complete(
 
     let hook_started = std::time::Instant::now();
     let hook_budget = std::time::Duration::from_secs(20);
-    if !response_only {
+    'repo_checks: {
+        if response_only {
+            break 'repo_checks;
+        }
         let (repo_root, spec) = match load_or_detect_spec(path) {
             Ok(v) => v,
             Err(e) => {
@@ -434,6 +445,8 @@ pub fn handle_hook_pre_complete(
                     eprintln!("{fb}\n{SELF_CONTAINED_HANDOFF_CONTRACT}");
                     return EXIT_STATIC;
                 }
+            } else {
+                break 'repo_checks;
             }
         }
         let mut reqs: Vec<String> = require

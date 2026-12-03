@@ -7,7 +7,7 @@
 //! 6. Static policy admission (`verify_static_with_plugins` / `check_loop_enforcement_static`)
 //! 7. Rendered Hermes plugin syntax check and delegation marker interop with Rust guards
 
-use birkin::constants::{EXIT_PASS, EXIT_STATIC};
+use birkin::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use birkin::hermes_plugin::{render_hermes_plugin_init_py, render_hermes_plugin_yaml};
 use birkin::loop_enforcement::{
     audit_global_backend_floor_repo, audit_global_ui_anti_slop_repo,
@@ -461,4 +461,130 @@ assert data.get("delegated") is True and data.get("tool") == "delegate_task", f"
     let ctrl = check_orchestration_gate(&repo.join("src/billing/charge.rs"), Some("parent-interop-ctrl"), Some(&state_dir), &policy.loop_enforcement)
         .expect("expected control parent session to block on 2nd subsystem");
     assert_eq!(ctrl.rule, "PRETOOL_ORCHESTRATION_REQUIRED");
+}
+
+#[test]
+fn review_regressions_traversal_path_scoping_baseline_multiedit_and_fail_closed() {
+    let tmp = TempDir::new().unwrap();
+    let policy = enabled_loop_policy();
+    let state_dir = tmp.path().join("state");
+
+    // 1. Path `..` traversal (`/repo/.birkin/../src/app.rs`) must still be blocked by Gate A.
+    let unspecced = tmp.path().join("unspecced_trav");
+    make_git_repo(&unspecced, false);
+    let trav_hit = check_uninitialized_repo_edit(&unspecced.join(".birkin/../src/app.rs"), &policy.loop_enforcement)
+        .expect("expected traversal path blocked by Gate A");
+    assert_eq!(trav_hit.rule, "PRETOOL_UNINITIALIZED_BIRKIN_REPO");
+
+    // 2. Repo under `/.../test/shop/src/app.tsx` is still checked by Gate C (not falsely exempted).
+    let shop = tmp.path().join("test").join("shop");
+    make_git_repo(&shop, true);
+    let ui_hit = check_global_ui_anti_slop_edit(
+        &shop.join("src/app.tsx"), r#"export const S = () => <span className="w-2 h-2 rounded-full bg-emerald-500" />;"#, &policy.ui_philosophy,
+    ).expect("expected Gate C block for repo located under /test/shop");
+    assert_eq!(ui_hit.rule, "PRETOOL_UI_SLOP_CIRCLE_INDICATOR");
+
+    // 3. Non-Birkin repo `src/sensors.rs` with `todo!()` must be blocked by Gate D (pre-tool + audit).
+    let other_repo = tmp.path().join("other_repo");
+    make_git_repo(&other_repo, true);
+    fs::create_dir_all(other_repo.join("src")).unwrap();
+    let other_sensors = other_repo.join("src/sensors.rs");
+    fs::write(&other_sensors, "pub fn scan() { todo!() }\n").unwrap();
+    assert_eq!(check_global_backend_floor_edit(&other_sensors, "pub fn scan() { todo!() }\n", &policy.loop_enforcement).unwrap().rule, "PRETOOL_BACKEND_PROD_STUB");
+    assert!(audit_global_backend_floor_repo(&other_repo, &ProjectSpec::default(), &policy.loop_enforcement).iter().any(|f| f.rule == "BACKEND_PROD_STUB"));
+
+    // 4. Partial `patch` fixing 1 of 2 `todo!()` stubs is allowed; adding a new `todo!()` is blocked.
+    let legacy = other_repo.join("src/legacy.rs");
+    fs::write(&legacy, "pub fn a() { todo!() }\npub fn b() { todo!() }\n").unwrap();
+    let fix_one = evaluate_pre_tool_call_with_runtime_policy(
+        "patch", &json!({ "path": legacy.to_string_lossy(), "old_string": "pub fn a() { todo!() }", "new_string": "pub fn a() {}" }),
+        Some("subagent-patch"), Some(&state_dir), &policy, false,
+    );
+    assert!(!fix_one.is_blocked(), "fixing 1 of 2 stubs must be allowed, got {fix_one:?}");
+    let add_one = evaluate_pre_tool_call_with_runtime_policy(
+        "patch", &json!({ "path": legacy.to_string_lossy(), "old_string": "pub fn b() { todo!() }", "new_string": "pub fn b() { todo!() }\npub fn c() { todo!() }" }),
+        Some("subagent-patch"), Some(&state_dir), &policy, false,
+    );
+    assert_eq!(add_one.rule.as_deref(), Some("PRETOOL_BACKEND_PROD_STUB"));
+
+    // 5. `MultiEdit` adding `todo!()` or neon gradient button is blocked.
+    let multi_rs = evaluate_pre_tool_call_with_runtime_policy(
+        "MultiEdit", &json!({ "file_path": other_repo.join("src/m.rs").to_string_lossy(), "edits": [{ "new_string": "pub fn f() { todo!() }\n" }] }),
+        Some("subagent-multi"), Some(&state_dir), &policy, false,
+    );
+    assert_eq!(multi_rs.rule.as_deref(), Some("PRETOOL_BACKEND_PROD_STUB"));
+    let multi_ui = evaluate_pre_tool_call_with_runtime_policy(
+        "MultiEdit", &json!({ "edits": [{ "file_path": shop.join("src/Btn.tsx").to_string_lossy(), "new_string": "<button className=\"bg-gradient-to-r from-purple-500 to-pink-500\">Go</button>" }] }),
+        Some("subagent-multi"), Some(&state_dir), &policy, false,
+    );
+    assert_eq!(multi_ui.rule.as_deref(), Some("PRETOOL_UI_SLOP_GRADIENT_BUTTON"));
+}
+
+#[test]
+fn review_regressions_cli_fail_closed_opt_out_and_plugin_marker_lifecycle() {
+    let tmp = TempDir::new().unwrap();
+    let bin = env!("CARGO_BIN_EXE_birkin");
+    let repo = tmp.path().join("unspecced_optout");
+    make_git_repo(&repo, false);
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::write(repo.join("src/lib.rs"), "pub fn ok() -> u32 { 1 }\n").unwrap();
+
+    // 6. Malformed explicit `--policy` fails closed with EXIT_TOOL_ERROR.
+    let bad_policy = tmp.path().join("bad-policy.yaml");
+    fs::write(&bad_policy, "loop_enforcement: [unterminated\n").unwrap();
+    let pre_tool = Command::new(bin)
+        .args(["hook", "pre-tool", "--tool", "write_file", "--args", &write_args(&repo.join("src/a.rs"), "pub fn a() {}").to_string(), "--policy"])
+        .arg(&bad_policy).env_remove("HERMES_SUBAGENT").output().unwrap();
+    assert_eq!(pre_tool.status.code(), Some(EXIT_TOOL_ERROR), "expected EXIT_TOOL_ERROR, got {:?}", pre_tool.status);
+
+    // 7. `birkin hook pre-complete` on unspecced Git repo with `enforce_loop_gates: false` exits 0.
+    let opt_out = tmp.path().join("optout-policy.yaml");
+    fs::write(&opt_out, "version: 1\nloop_enforcement:\n  enforce_loop_gates: false\n").unwrap();
+    let pre_complete = Command::new(bin)
+        .args(["hook", "pre-complete"]).arg(&repo)
+        .env("BIRKIN_POLICY_PATH", &opt_out).env_remove("HERMES_SUBAGENT").output().unwrap();
+    assert_eq!(pre_complete.status.code(), Some(EXIT_PASS), "expected EXIT_PASS, stderr: {}", String::from_utf8_lossy(&pre_complete.stderr));
+
+    // Gate B fallback state dir persists across calls when `--state-dir` is omitted.
+    let hermes_home = tmp.path().join("hermes_home");
+    let init_repo = tmp.path().join("init_fallback");
+    make_git_repo(&init_repo, true);
+    let enabled_yaml = write_temp_policy_yaml(tmp.path());
+    let first = Command::new(bin)
+        .args(["hook", "pre-tool", "--tool", "write_file", "--session-id", "parent-nostate", "--policy"]).arg(&enabled_yaml)
+        .args(["--args", &write_args(&init_repo.join("src/auth/a.rs"), "pub fn a() {}").to_string()])
+        .env("HERMES_HOME", &hermes_home).env_remove("HERMES_SUBAGENT").output().unwrap();
+    assert_eq!(first.status.code(), Some(EXIT_PASS));
+    let second = Command::new(bin)
+        .args(["hook", "pre-tool", "--tool", "write_file", "--session-id", "parent-nostate", "--policy"]).arg(&enabled_yaml)
+        .args(["--args", &write_args(&init_repo.join("src/billing/b.rs"), "pub fn b() {}").to_string()])
+        .env("HERMES_HOME", &hermes_home).env_remove("HERMES_SUBAGENT").output().unwrap();
+    assert_eq!(second.status.code(), Some(EXIT_STATIC), "expected Gate B block without --state-dir");
+
+    // 8. Python plugin skips marker on failed `delegate_task` and deletes marker on `on_session_end`.
+    let state_dir = tmp.path().join("plugin_state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let plugin_path = tmp.path().join("birkin_plugin_lifecycle.py");
+    fs::write(&plugin_path, render_hermes_plugin_init_py("birkin")).unwrap();
+    let (sid_fail, sid_end) = ("parent-fail-1", "parent-end-1");
+    let driver = r#"
+import importlib.util, sys
+from pathlib import Path
+plugin_path, state_dir, sid_fail, d_fail, sid_end, d_end = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
+spec = importlib.util.spec_from_file_location("birkin_plugin_lc", plugin_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.on_post_tool_call(tool_name="delegate_task", result={"error": "rejected"}, session_id=sid_fail)
+assert not (state_dir / f"birkin-loop-orch-{d_fail}.json").exists(), "marker written on failed delegate_task"
+mod.on_post_tool_call(tool_name="delegate_task", result={"ok": True}, session_id=sid_end)
+m = state_dir / f"birkin-loop-orch-{d_end}.json"
+assert m.is_file(), "marker missing after successful delegate_task"
+mod.on_session_end(session_id=sid_end)
+assert not m.exists(), "marker not removed by on_session_end"
+"#;
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let out = Command::new(python)
+        .args(["-c", driver, &plugin_path.to_string_lossy(), &state_dir.to_string_lossy(), sid_fail, &sha256_prefix16(sid_fail), sid_end, &sha256_prefix16(sid_end)])
+        .env("TMPDIR", &state_dir).output().unwrap();
+    assert!(out.status.success(), "plugin lifecycle check failed:\n{}", String::from_utf8_lossy(&out.stderr));
 }
