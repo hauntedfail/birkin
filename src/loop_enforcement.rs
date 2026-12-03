@@ -532,6 +532,7 @@ pub fn load_global_policy_or_default(policy_override: Option<&Path>) -> RuntimeP
         let mut strict = RuntimePolicy::default();
         strict.loop_enforcement.enforce_loop_gates = true;
         strict.ui_philosophy.enforce_global_ui_philosophy = true;
+        strict.autonomy_guard.enforce_autonomy_stop = true;
         strict
     })
 }

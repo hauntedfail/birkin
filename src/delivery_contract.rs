@@ -112,8 +112,30 @@ pub fn is_branch_protected(branch: &str, protected: &[String]) -> bool {
     protected.iter().any(|p| p == b)
 }
 
-fn repo_has_remote(repo_root: &Path) -> bool {
-    run_git(repo_root, &["remote"]).is_some_and(|s| !s.trim().is_empty())
+/// Fail-closed probe for whether a Git repository has any configured remotes.
+pub fn repo_has_remote_checked(repo_root: &Path) -> Result<bool, String> {
+    let out = Command::new("git")
+        .current_dir(repo_root)
+        .args(["remote"])
+        .output()
+        .map_err(|e| format!("Failed executing `git remote`: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!(
+            "`git remote` failed with exit {:?}: {stderr}",
+            out.status.code()
+        ));
+    }
+    Ok(!String::from_utf8_lossy(&out.stdout).trim().is_empty())
+}
+
+pub fn repo_has_remote(repo_root: &Path) -> bool {
+    repo_has_remote_checked(repo_root).unwrap_or(false)
+}
+
+/// Returns true only when PR delivery workflow is required AND the Git repo has a remote.
+pub fn delivery_gate_applies_to_repo(repo_root: &Path, pr_required: bool) -> bool {
+    pr_required && repo_has_remote(repo_root)
 }
 
 fn repo_head_sha(repo_root: &Path) -> Option<String> {
@@ -455,7 +477,7 @@ where
     let (pr_required, protected) = resolve_delivery_policy(spec, policy_override)?;
     let branch = current_git_branch(repo_root);
     let head = repo_head_sha(repo_root);
-    let has_remote = repo_has_remote(repo_root);
+    let has_remote = repo_has_remote_checked(repo_root)?;
     let clean_tree = repo_is_clean(repo_root);
     let is_protected = branch.as_deref().is_some_and(|b| is_branch_protected(b, &protected));
     let is_feature = branch.is_some() && !is_protected;

@@ -584,6 +584,12 @@ pub fn verify_static_with_plugins(
         plugins_dir,
     ));
 
+    // Layer 1I: Fleet-wide autonomy stop-guard bounds & rewind plugin hooks
+    findings.extend(crate::autonomy_guard::check_autonomy_guard_static(
+        &policy.autonomy_guard,
+        plugins_dir,
+    ));
+
     let exit_code = if findings.iter().any(|f| f.severity == "error") {
         EXIT_STATIC
     } else {

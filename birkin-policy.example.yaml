@@ -128,3 +128,15 @@ loop_enforcement:
   enforce_global_backend_floor: true
   # Require pre_tool_call, post_tool_call, and pre_verify hooks in the Birkin plugin.
   require_plugin_loop_hooks: true
+
+autonomy_guard:
+  # Enforce VoI premature-confirmation & idle-wait stop guards and stagnation rewind invariants.
+  enforce_autonomy_stop: true
+  # Hard upper bound on pre-verify bounce attempts (allowed: 1..=8).
+  max_bounce_cap: 3
+  # Consecutive/session identical (tool, target, error) failures before stagnation rewind.
+  exact_repeat_threshold: 2
+  # Same-target failure count before stagnation rewind pivot directive.
+  same_target_fail_threshold: 3
+  # Require transform_tool_result, pre_verify, and on_session_end hooks in the Birkin plugin.
+  require_plugin_rewind_hooks: true

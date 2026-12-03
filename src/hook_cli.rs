@@ -1,5 +1,6 @@
 //! Hook CLI subcommand definitions and handlers (`birkin hook ...`).
 
+use crate::autonomy_guard::evaluate_autonomy_stop_guard;
 use crate::constants::{EXIT_PASS, EXIT_STATIC, EXIT_TOOL_ERROR};
 use crate::delivery_contract::{
     evaluate_delivery_complete_with_pr_lookup, resolve_delivery_policy,
@@ -87,6 +88,10 @@ pub enum HookAction {
         response_only: bool,
         #[arg(long = "require-pr-converged")]
         require_pr_converged: bool,
+        #[arg(long = "non-edit")]
+        non_edit: bool,
+        #[arg(long)]
+        policy: Option<PathBuf>,
     },
 }
 
@@ -95,6 +100,15 @@ pub const SELF_CONTAINED_HANDOFF_CONTRACT: &str = "[birkin self-contained handof
 
 /// Mechanically detects fragment-only completion replies on turns with file changes.
 pub fn detect_fragment_only_handoff(response: &str, attempt: u32) -> Option<String> {
+    detect_fragment_only_handoff_for_mode(response, attempt, false)
+}
+
+/// Mechanically detects fragment-only completion replies, relaxing file/commit requirements on non-edit retries.
+pub fn detect_fragment_only_handoff_for_mode(
+    response: &str,
+    attempt: u32,
+    non_edit: bool,
+) -> Option<String> {
     let trimmed = response.trim();
     if trimmed.is_empty() {
         return None;
@@ -126,6 +140,19 @@ pub fn detect_fragment_only_handoff(response: &str, attempt: u32) -> Option<Stri
         .iter()
         .any(|m| low.contains(m) || trimmed.contains(m));
 
+    let char_len = trimmed.chars().count();
+    let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
+
+    if non_edit {
+        if has_continuation_marker && (char_len < 360 || non_empty_lines < 3) {
+            return Some(
+                "PRE_COMPLETE_FRAGMENT_HANDOFF: draft reply looks like a continuation fragment referencing an unseen pre-bounce draft."
+                    .into(),
+            );
+        }
+        return None;
+    }
+
     let file_or_commit_markers = [
         ".rs", ".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".lean", ".md", ".yaml", ".yml",
         ".json", ".toml", ".sh", ".css", ".html", ".vue", ".svelte", "src/", "tests/", "commit",
@@ -142,9 +169,6 @@ pub fn detect_fragment_only_handoff(response: &str, attempt: u32) -> Option<Stri
     let has_verify_evidence = verify_markers
         .iter()
         .any(|m| low.contains(m) || trimmed.contains(m));
-
-    let char_len = trimmed.chars().count();
-    let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
 
     if has_continuation_marker && (char_len < 360 || non_empty_lines < 3 || !has_file_or_commit) {
         return Some(
@@ -400,16 +424,16 @@ pub fn handle_hook_pre_push(
 
 #[allow(clippy::too_many_arguments)]
 pub fn handle_hook_pre_complete(
-    path: &Path,
-    require: &str,
-    auto_proofs: bool,
-    require_clean: bool,
-    response: Option<&str>,
-    response_stdin: bool,
-    attempt: u32,
-    response_only: bool,
-    require_pr_converged: bool,
+    path: &Path, require: &str, auto_proofs: bool, require_clean: bool,
+    response: Option<&str>, response_stdin: bool, attempt: u32,
+    response_only: bool, require_pr_converged: bool, non_edit: bool, policy_override: Option<&Path>,
 ) -> i32 {
+    let global_policy = if policy_override.is_some() {
+        match load_global_policy_strict(policy_override) {
+            Ok(p) => p,
+            Err(err) => { eprintln!("[birkin] Fail-closed: invalid policy: {err}"); return EXIT_TOOL_ERROR; }
+        }
+    } else { load_global_policy_or_default(None) };
     let draft_response = if let Some(inline) = response {
         Some(inline.to_string())
     } else if response_stdin {
@@ -435,7 +459,6 @@ pub fn handle_hook_pre_complete(
         };
         let mut skip_default_receipts = false;
         if find_spec_file(&repo_root).is_none() {
-            let global_policy = load_global_policy_or_default(None);
             if global_policy.loop_enforcement.enforce_loop_gates {
                 let loop_findings = audit_unspecced_repo_files(&repo_root, None, &global_policy);
                 if loop_findings.iter().any(|f| f.severity == "error") {
@@ -484,7 +507,7 @@ pub fn handle_hook_pre_complete(
                 return EXIT_STATIC;
             }
         }
-        let delivery_required = match resolve_delivery_policy(&spec, None) {
+        let delivery_required = match resolve_delivery_policy(&spec, policy_override) {
             Ok((required, _)) => required,
             Err(err) => {
                 eprintln!(
@@ -497,14 +520,19 @@ pub fn handle_hook_pre_complete(
             match evaluate_delivery_complete_with_pr_lookup(
                 &repo_root,
                 &spec,
-                None,
+                policy_override,
                 true,
                 query_github_pr_status_hybrid,
             ) {
                 Ok(eval) if !eval.verdict.admitted => {
                     let reasons = eval.verdict.reasons.join("; ");
+                    let guidance = if eval.request.has_remote {
+                        "Create a feature branch, commit signed verified changes, push the branch, and open a Pull Request (`gh pr create`)."
+                    } else {
+                        "Commit verified changes cleanly on this local repository (clean tree and passing receipts required)."
+                    };
                     eprintln!(
-                        "[birkin] Delivery workflow gate blocked completion: {reasons}\nCreate a feature branch, commit signed verified changes, push the branch, and open a Pull Request (`gh pr create`).\n{SELF_CONTAINED_HANDOFF_CONTRACT}"
+                        "[birkin] Delivery workflow gate blocked completion: {reasons}\n{guidance}\n{SELF_CONTAINED_HANDOFF_CONTRACT}"
                     );
                     return EXIT_STATIC;
                 }
@@ -561,9 +589,15 @@ pub fn handle_hook_pre_complete(
     }
 
     if let Some(ref draft) = draft_response {
-        if let Some(reason) = detect_fragment_only_handoff(draft, attempt) {
-            eprintln!("[birkin] {reason}\n{SELF_CONTAINED_HANDOFF_CONTRACT}");
+        if let Some(v) = evaluate_autonomy_stop_guard(draft, attempt, &global_policy.autonomy_guard) {
+            eprintln!("[birkin] {}\n{SELF_CONTAINED_HANDOFF_CONTRACT}", v.message);
             return EXIT_STATIC;
+        }
+        if !non_edit || attempt >= 1 {
+            if let Some(reason) = detect_fragment_only_handoff_for_mode(draft, attempt, non_edit) {
+                eprintln!("[birkin] {reason}\n{SELF_CONTAINED_HANDOFF_CONTRACT}");
+                return EXIT_STATIC;
+            }
         }
     }
 
@@ -582,8 +616,8 @@ pub fn dispatch_hook(action: HookAction) -> i32 {
         HookAction::PrePush { path, target_branches, policy } => {
             handle_hook_pre_push(&path, &target_branches, policy.as_deref())
         }
-        HookAction::PreComplete { path, require, auto_proofs, require_clean, response, response_stdin, attempt, response_only, require_pr_converged } => {
-            handle_hook_pre_complete(&path, &require, auto_proofs, require_clean, response.as_deref(), response_stdin, attempt, response_only, require_pr_converged)
+        HookAction::PreComplete { path, require, auto_proofs, require_clean, response, response_stdin, attempt, response_only, require_pr_converged, non_edit, policy } => {
+            handle_hook_pre_complete(&path, &require, auto_proofs, require_clean, response.as_deref(), response_stdin, attempt, response_only, require_pr_converged, non_edit, policy.as_deref())
         }
     }
 }
