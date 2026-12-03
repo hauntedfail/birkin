@@ -557,6 +557,14 @@ pub fn evaluate_pre_tool_call_with_runtime_policy(
     if decision.is_blocked() {
         return decision;
     }
+    if let Some(b) = crate::verification_separation::evaluate_separation_pre_tool(
+        tool_name,
+        args,
+        &policy.verification_separation,
+        crate::verification_separation::current_agent_separation_role(),
+    ) {
+        return PreToolDecision::block(b.rule, b.message);
+    }
     if let Some(b) = crate::loop_enforcement::evaluate_loop_pre_tool_args(
         tool_name, args, session_id, state_dir, policy,
     ) {

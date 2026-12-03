@@ -334,6 +334,14 @@ pub fn verify_lean_project_with_cache(
         spec.proofs.require_zero_sorry,
         spec.proofs.require_standard_axioms_only,
     ));
+    if spec.proofs.require_zero_sorry {
+        findings.extend(crate::verification_separation::scan_lean_project_semantic_integrity(
+            repo_root,
+            &dir,
+            strip_lean_comments,
+            false,
+        ));
+    }
 
     let mut code = EXIT_PASS;
     match run_lean_process("lake", &["build"], &dir, None, spec.proofs.timeout_seconds) {

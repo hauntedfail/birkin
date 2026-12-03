@@ -445,6 +445,44 @@ impl Default for AutonomyGuardPolicy {
     }
 }
 
+fn default_max_parallel_candidates() -> u32 {
+    3
+}
+
+fn default_min_mutation_kill_rate() -> f64 {
+    0.80
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VerificationSeparationPolicy {
+    #[serde(default)]
+    pub enforce_generator_verifier_separation: bool,
+    #[serde(default)]
+    pub enforce_lean_semantic_audit: bool,
+    #[serde(default)]
+    pub enforce_selective_parallel_search: bool,
+    #[serde(default = "default_max_parallel_candidates")]
+    pub max_parallel_candidates: u32,
+    #[serde(default)]
+    pub require_mutation_kill_floor: bool,
+    #[serde(default = "default_min_mutation_kill_rate")]
+    pub min_mutation_kill_rate: f64,
+}
+
+impl Default for VerificationSeparationPolicy {
+    fn default() -> Self {
+        Self {
+            enforce_generator_verifier_separation: false,
+            enforce_lean_semantic_audit: false,
+            enforce_selective_parallel_search: false,
+            max_parallel_candidates: default_max_parallel_candidates(),
+            require_mutation_kill_floor: false,
+            min_mutation_kill_rate: default_min_mutation_kill_rate(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimePolicy {
@@ -474,6 +512,8 @@ pub struct RuntimePolicy {
     pub loop_enforcement: LoopEnforcementPolicy,
     #[serde(default)]
     pub autonomy_guard: AutonomyGuardPolicy,
+    #[serde(default)]
+    pub verification_separation: VerificationSeparationPolicy,
 }
 
 impl Default for RuntimePolicy {
@@ -492,6 +532,7 @@ impl Default for RuntimePolicy {
             skill_routing: SkillRoutingPolicy::default(),
             loop_enforcement: LoopEnforcementPolicy::default(),
             autonomy_guard: AutonomyGuardPolicy::default(),
+            verification_separation: VerificationSeparationPolicy::default(),
         }
     }
 }

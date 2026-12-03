@@ -67,6 +67,7 @@ architecture:
         - "src/skill_routing_contract.rs"
         - "src/surface_audit.rs"
         - "src/typography_audit.rs"
+        - "src/verification_separation.rs"
       allowed_dependencies:
         - core
         - models
@@ -157,6 +158,7 @@ architecture:
         - "src/skill_routing_contract.rs"
         - "src/surface_audit.rs"
         - "src/typography_audit.rs"
+        - "src/verification_separation.rs"
         - "src/glob.rs"
         - "src/models.rs"
         - "src/project_models.rs"
@@ -525,6 +527,21 @@ proofs:
         - BirkinSpec.rewindDirectiveAdmitted_sound
         - BirkinSpec.localOnlyPreCompleteAdmitted_missing_receipts_false
         - BirkinSpec.localOnlyPreCompleteAdmitted_verified_ok
+        - BirkinSpec.separationPolicyAdmitted_candidates_lt_two_false
+        - BirkinSpec.separationPolicyAdmitted_candidates_gt_four_false
+        - BirkinSpec.separationPolicyAdmitted_mutation_lt_fifty_false
+        - BirkinSpec.separationPolicyAdmitted_mutation_gt_hundred_false
+        - BirkinSpec.separationPolicyAdmitted_sound
+        - BirkinSpec.separationWriteAdmitted_implementer_blocked_on_verification
+        - BirkinSpec.separationWriteAdmitted_verifier_blocked_on_production
+        - BirkinSpec.separationWriteAdmitted_implementer_allowed_on_production
+        - BirkinSpec.separationWriteAdmitted_verifier_allowed_on_verification
+        - BirkinSpec.leanSemanticAuditAdmitted_tautology_false
+        - BirkinSpec.leanSemanticAuditAdmitted_trivial_bypass_false
+        - BirkinSpec.leanSemanticAuditAdmitted_missing_shadow_false
+        - BirkinSpec.leanSemanticAuditAdmitted_sound
+        - BirkinSpec.selectiveParallelSearchActivated_routine_first_pass_false
+        - BirkinSpec.selectiveParallelSearchActivated_sound
 
 workflow:
   enabled_contracts:

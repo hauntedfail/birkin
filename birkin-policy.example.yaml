@@ -140,3 +140,15 @@ autonomy_guard:
   same_target_fail_threshold: 3
   # Require transform_tool_result, pre_verify, and on_session_end hooks in the Birkin plugin.
   require_plugin_rewind_hooks: true
+
+verification_separation:
+  # Enforce generator-verifier write isolation when BIRKIN_AGENT_ROLE=implementer|verifier.
+  enforce_generator_verifier_separation: true
+  # Enforce SemantEq / ShadowBench Lean 4 semantic integrity auditing in `birkin prove`.
+  enforce_lean_semantic_audit: true
+  # Activate parallel candidate search (2..=4) only after prior failures or high-risk edits.
+  enforce_selective_parallel_search: true
+  max_parallel_candidates: 3
+  # Require minimum mutation kill-rate floor (0.50..=1.00) when running falsification gates.
+  require_mutation_kill_floor: true
+  min_mutation_kill_rate: 0.80
