@@ -25,7 +25,7 @@ jobs:
             bin: target/release/birkin
             kernel_asset: birkin-kernel-darwin-arm64
             kernel_bin: lean/.lake/build/bin/birkin-kernel
-          - os: ubuntu-latest
+          - os: ubuntu-22.04
             asset: birkin-linux-amd64
             bin: target/release/birkin
             kernel_asset: birkin-kernel-linux-amd64
