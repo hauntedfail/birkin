@@ -315,10 +315,10 @@ def _check_context_poison_write(tool_name: str, args: Any) -> dict[str, str] | N
         raw_path = parsed.get("path") or parsed.get("file_path")
         if not isinstance(raw_path, str) or not raw_path.strip():
             return None
-        base = Path(raw_path.strip()).name.lower()
-        if base not in _PERSISTENT_CONTEXT_FILES:
+        base = re.split(r"[\\/]+", raw_path.strip())[-1]
+        if base.lower() not in _PERSISTENT_CONTEXT_FILES:
             return None
-        target_label = Path(raw_path.strip()).name
+        target_label = base
     else:
         return None
 

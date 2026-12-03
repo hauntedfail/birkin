@@ -105,7 +105,7 @@ def _birkin_subprocess_env() -> dict[str, str] | None:
     git_bin = _resolve_git_bin()
     if not git_bin:
         return None
-    git_dir = str(Path(git_bin).parent)
+    git_dir = os.path.dirname(git_bin.replace("\\", "/")).replace("/", os.sep) or "."
     env = dict(os.environ)
     cur_path = env.get("PATH", "")
     parts = [p for p in cur_path.split(os.pathsep) if p]
