@@ -23,16 +23,12 @@ use std::process::Command;
 use tempfile::TempDir;
 
 fn python_bin() -> Option<&'static str> {
-    for cand in ["python3", "python"] {
-        if Command::new(cand)
+    ["python3", "python"].into_iter().find(|cand| {
+        Command::new(cand)
             .arg("--version")
             .output()
             .is_ok_and(|o| o.status.success())
-        {
-            return Some(cand);
-        }
-    }
-    None
+    })
 }
 
 fn enabled_context_hygiene_policy() -> RuntimePolicy {
@@ -365,8 +361,11 @@ try:
     buf3 = io.StringIO()
     sys.stderr = buf3
     pv = mod.on_pre_verify(changed_paths=[], attempt=0, final_response="Completed task cleanly.")
-    assert pv and pv["action"] == "continue" and "POLICY_SCHEMA_MISMATCH" in pv["message"]
-    assert json.loads(buf3.getvalue().strip())["birkin_error"] == "POLICY_SCHEMA_MISMATCH"
+    assert pv and pv["action"] == "continue" and "POLICY_SCHEMA_MISMATCH" in pv["message"], f"pre_verify={pv}"
+    emitted = [ln for ln in buf3.getvalue().splitlines() if ln.strip()]
+    assert emitted, "pre_verify emitted no structured schema-mismatch marker"
+    parsed_markers = [json.loads(ln) for ln in emitted]
+    assert all(m["birkin_error"] == "POLICY_SCHEMA_MISMATCH" and m["exit_code"] == 5 for m in parsed_markers), f"markers={emitted}"
 finally:
     mod.subprocess.run, mod._resolve_bin, sys.stderr = orig_run, orig_resolve, orig_stderr
 
