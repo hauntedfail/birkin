@@ -199,6 +199,12 @@ pub struct UiRenderedAuditSpec {
     pub min_media_coverage_pct: u32,
     #[serde(default = "default_true")]
     pub require_loaded_images_on_visual_routes: bool,
+    #[serde(default)]
+    pub max_header_badges: Option<u32>,
+    #[serde(default)]
+    pub warn_max_primary_table_top_y_pct: Option<u32>,
+    #[serde(default)]
+    pub warn_max_duplicate_status_tokens: Option<u32>,
 }
 
 fn default_min_text_contrast_x100() -> u32 {
@@ -223,13 +229,13 @@ fn default_max_meta_per_item() -> u32 {
     4
 }
 fn default_max_circle_indicators() -> u32 {
-    999
+    0
 }
 fn default_max_clipped_titles() -> u32 {
-    999
+    0
 }
 fn default_max_mobile_overflow_px() -> u32 {
-    999
+    0
 }
 fn default_max_load_more_buttons() -> u32 {
     0
@@ -302,6 +308,14 @@ pub struct UiUniformityProofSpec {
     pub forbid_load_more_buttons: bool,
     #[serde(default)]
     pub forbid_opacity_dimming: bool,
+    #[serde(default)]
+    pub forbid_raw_hex_colors: bool,
+    #[serde(default)]
+    pub forbid_header_badges: bool,
+    #[serde(default)]
+    pub forbid_filler_empty_copy: bool,
+    #[serde(default)]
+    pub forbid_jsx_backticks: bool,
     #[serde(default)]
     pub visual_entity_routes: Vec<String>,
     #[serde(default = "default_visual_media_field_markers")]

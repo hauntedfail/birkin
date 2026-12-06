@@ -98,6 +98,7 @@ architecture:
         - "src/prove_lean.rs"
         - "src/prove_ui.rs"
         - "src/prove_ui_audit.rs"
+        - "src/prove_ui_slop.rs"
         - "src/scope_contract.rs"
         - "src/sensors.rs"
         - "src/semantic.rs"
@@ -186,6 +187,7 @@ architecture:
         - "src/prove_lean.rs"
         - "src/prove_ui.rs"
         - "src/prove_ui_audit.rs"
+        - "src/prove_ui_slop.rs"
       forbid_patterns:
         - "ureq*"
         - "reqwest*"
@@ -266,6 +268,7 @@ invariants:
         - "src/prove_lean.rs"
         - "src/prove_ui.rs"
         - "src/prove_ui_audit.rs"
+        - "src/prove_ui_slop.rs"
         - "src/lean_kernel.rs"
         - "src/lean_certify.rs"
         - "src/ops_contract.rs"

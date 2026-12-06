@@ -505,7 +505,14 @@ fn bindings_audit_validation_and_cache_safety_checks() {
         modules: vec![],
         theorems: vec![],
         bindings: vec![],
-        parity_cmd: Some("python3 -c \"import time; time.sleep(10)\"".into()),
+        parity_cmd: Some(
+            if cfg!(windows) {
+                "python3 -c __import__('time').sleep(10)"
+            } else {
+                "python3 -c \"import time; time.sleep(10)\""
+            }
+            .into(),
+        ),
         allow_abstract: false,
     };
     let tf = audit_lean_project_bindings(root, &slow_lp, true, 1);

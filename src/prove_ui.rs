@@ -8,6 +8,7 @@ use crate::prove_lean::escape_lean_str;
 use crate::prove_ui_audit::{
     emit_ui_rendered_audit_lean, extract_ui_rendered_audit_facts, UiRenderedAuditFacts,
 };
+use crate::prove_ui_slop::{emit_ui_slop_lean, scan_ui_slop_file, UiSlopFacts, UiSlopMatchers};
 use crate::sensors::collect_target_files;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +48,7 @@ pub struct UiUniformityFacts {
     pub forbidden_badge_tone_hits: Vec<CodeViolationFact>,
     pub check_opacity_dimming: bool,
     pub opacity_dimming_hits: Vec<CodeViolationFact>,
+    pub slop: UiSlopFacts,
     pub visual_entity_bindings: Vec<VisualEntityBindingFact>,
     pub rendered_audit: Option<UiRenderedAuditFacts>,
 }
@@ -173,8 +175,16 @@ pub fn extract_ui_uniformity_facts(
     let mut facts = UiUniformityFacts {
         approved_templates: ui.approved_templates.clone(),
         check_opacity_dimming: ui.forbid_opacity_dimming,
+        slop: UiSlopFacts {
+            check_raw_hex_colors: ui.forbid_raw_hex_colors,
+            check_header_badges: ui.forbid_header_badges,
+            check_filler_empty_copy: ui.forbid_filler_empty_copy,
+            check_jsx_backticks: ui.forbid_jsx_backticks,
+            ..Default::default()
+        },
         ..Default::default()
     };
+    let slop_matchers = UiSlopMatchers::new();
     let mut findings = Vec::new();
 
     let manual_refresh_re = Regex::new(
@@ -339,6 +349,7 @@ pub fn extract_ui_uniformity_facts(
                     && (line.contains("Badge") || line.contains("badge") || line.contains("tone="))
                     && !line.contains("InlineNotice")
                     && !line.contains("StatusDot")
+                    && !line.contains("StatusLabel")
                 {
                     facts.forbidden_badge_tone_hits.push(CodeViolationFact {
                         rule_id: "UI_FORBIDDEN_BADGE_TONE".into(),
@@ -355,7 +366,7 @@ pub fn extract_ui_uniformity_facts(
                         message: format!(
                             "Forbidden badge tone '{tone}' in '{rel}:{line_num}'."
                         ),
-                        remediation: "Use calm monochrome Badge tones (neutral, accent, warn, danger) or StatusDot.".into(),
+                        remediation: "Use calm monochrome Badge tones (neutral, accent, warn, danger) or StatusLabel.".into(),
                         details: BTreeMap::new(),
                     });
                 }
@@ -382,6 +393,7 @@ pub fn extract_ui_uniformity_facts(
                 });
             }
         }
+        scan_ui_slop_file(rel, &content, ui, &slop_matchers, &mut facts.slop, &mut findings);
     }
 
     if !ui.visual_entity_routes.is_empty() {
@@ -548,6 +560,8 @@ pub fn emit_ui_uniformity_lean(
         );
         theorems.push("BirkinProof.ui_no_opacity_contrast_dimming".into());
     }
+
+    emit_ui_slop_lean(&facts.slop, out, theorems);
 
     if !facts.visual_entity_bindings.is_empty() {
         let bindings: Vec<String> = facts
