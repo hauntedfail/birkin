@@ -55,6 +55,12 @@ pub struct UiRenderedRouteReport {
     pub media_coverage_pct: u32,
     #[serde(default)]
     pub text_only_list_lock: bool,
+    #[serde(default)]
+    pub header_badge_count: u32,
+    #[serde(default)]
+    pub primary_table_top_y_pct: Option<u32>,
+    #[serde(default)]
+    pub duplicate_status_tokens: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -317,6 +323,14 @@ pub fn extract_ui_rendered_audit_facts(
                 r.dialog_misaligned_count, audit.max_dialog_misaligned
             ));
         }
+        if let Some(max_hb) = audit.max_header_badges {
+            if r.header_badge_count > max_hb {
+                errs.push(format!(
+                    "{} badge/chip element(s) inside headers (max {})",
+                    r.header_badge_count, max_hb
+                ));
+            }
+        }
         if r.min_row_height_px < audit.min_row_height_px {
             errs.push(format!(
                 "min row height {}px (min {}px)",
@@ -342,6 +356,7 @@ pub fn extract_ui_rendered_audit_facts(
                 details: BTreeMap::new(),
             });
         }
+        crate::prove_ui_slop::check_rendered_slop_warnings(audit, r, &mut findings);
         if r.broken_image_count > 0 {
             findings.push(ProjectFinding {
                 rule: "PROOF_UI_BROKEN_IMAGE".into(),
