@@ -10,7 +10,7 @@ Birkin checks a coding agent's changes against the rules of your Git repository.
 With Git and a Rust toolchain including Cargo, run the following in a terminal. The first check uses the rules shipped in this repository and works locally without an agent or API key.
 
 ```sh
-git clone https://github.com/hauntedfail/birkin.git
+git clone https://github.com/SIDECHANNEL1/birkin.git
 cd birkin
 cargo install --locked --path .
 birkin check --no-receipt
@@ -104,4 +104,4 @@ cargo run --quiet -- check --no-receipt
 cargo run --quiet -- prove --no-receipt
 ```
 
-For a false positive or an unexpected pass, [open an issue](https://github.com/hauntedfail/birkin/issues) with the Birkin version, the smallest rule and input that reproduce it, and the expected and actual output. The [repository map](AGENTS.md) lists implementation modules and contributor conventions.
+For a false positive or an unexpected pass, [open an issue](https://github.com/SIDECHANNEL1/birkin/issues) with the Birkin version, the smallest rule and input that reproduce it, and the expected and actual output. The [repository map](AGENTS.md) lists implementation modules and contributor conventions.
